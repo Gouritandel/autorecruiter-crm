@@ -3529,5 +3529,5 @@ seedDemoData();
 runAutomation();
 setInterval(runAutomation, 60 * 60 * 1000).unref();
 app.listen(PORT, () => {
-  console.log(`[Neuro Transformers API] Running on http://localhost:${PORT} (SQLite persistence active)`);
+  console.log(`[AutoRecruiter CRM API] Running on http://localhost:${PORT} (SQLite persistence active)`);
 });

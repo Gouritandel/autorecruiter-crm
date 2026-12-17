@@ -88,7 +88,7 @@ export function DashboardShell({
           </div>
           {!collapsed && (
             <div className="min-w-0">
-              <p className="truncate font-display text-sm font-bold text-white">Neuro Transformers</p>
+              <p className="truncate font-display text-sm font-bold text-white">AutoRecruiter CRM</p>
               <p className="truncate text-[10px] font-medium tracking-wider text-blue-300 uppercase">
                 Recruitment Portal
               </p>

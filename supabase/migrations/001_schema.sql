@@ -1,4 +1,4 @@
--- Neuro Transformers Recruitment Management Portal
+-- AutoRecruiter CRM — Recruitment Management Portal
 -- Migration 001: Core Relational Schema (PostgreSQL / Supabase)
 
 create extension if not exists "pgcrypto";

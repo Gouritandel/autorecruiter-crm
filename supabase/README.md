@@ -1,4 +1,4 @@
-# Neuro Transformers — Supabase Setup Guide
+# AutoRecruiter CRM — Supabase Setup Guide
 
 This application supports two database modes:
 1. **Live Supabase Mode** (when `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` are set in `.env`)

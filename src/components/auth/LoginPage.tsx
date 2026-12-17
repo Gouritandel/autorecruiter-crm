@@ -60,7 +60,7 @@ export function LoginPage() {
               NT
             </div>
             <div>
-              <h1 className="font-display text-xl font-bold tracking-tight">Neuro Transformers</h1>
+              <h1 className="font-display text-xl font-bold tracking-tight">AutoRecruiter CRM</h1>
               <p className="text-xs font-medium tracking-wider text-blue-300 uppercase">
                 Recruitment Operations Platform
               </p>
@@ -113,7 +113,7 @@ export function LoginPage() {
         </div>
 
         <div className="relative mt-10 flex items-center justify-between border-t border-white/10 pt-4 text-xs text-slate-400">
-          <span>Neuro Transformers Pvt. Ltd.</span>
+          <span>AutoRecruiter CRM</span>
           <span className="inline-flex items-center gap-1.5 text-slate-300">
             <Database className="h-3.5 w-3.5 text-blue-400" />
             {mode === 'supabase' ? 'Connected: Supabase Auth & Postgres' : 'Connected: Persistent SQLite DB'}
@@ -132,7 +132,7 @@ export function LoginPage() {
               <p className="mt-1 text-xs text-slate-500">
                 {needsInitialSetup
                   ? 'No accounts exist in the database yet. Create your primary Administrator account to get started.'
-                  : 'Authenticate with your Neuro Transformers credentials to access your role dashboard.'}
+                  : 'Authenticate with your AutoRecruiter CRM credentials to access your role dashboard.'}
               </p>
             </div>
 

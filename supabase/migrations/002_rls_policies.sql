@@ -1,4 +1,4 @@
--- Neuro Transformers Recruitment Management Portal
+-- AutoRecruiter CRM — Recruitment Management Portal
 -- Migration 002: Role-Based Row Level Security (RLS) Policies
 
 -- Helper security-definer functions to avoid recursive RLS lookups

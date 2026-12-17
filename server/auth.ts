@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { db } from './db';
 
-const TOKEN_SECRET = process.env.PORTAL_JWT_SECRET || 'nt-portal-local-signing-key-2026-neuro-transformers';
+const TOKEN_SECRET = process.env.PORTAL_JWT_SECRET || 'arc-portal-local-signing-key-2026-autorecruiter';
 const TOKEN_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours server-side hard TTL
 
 export interface AuthenticatedUser {

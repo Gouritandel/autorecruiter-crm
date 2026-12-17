@@ -7,7 +7,7 @@ if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
-const DB_PATH = path.join(DATA_DIR, 'neuro_transformers.sqlite');
+const DB_PATH = path.join(DATA_DIR, 'autorecruiter_crm.sqlite');
 
 export const db = new DatabaseSync(DB_PATH);
 
