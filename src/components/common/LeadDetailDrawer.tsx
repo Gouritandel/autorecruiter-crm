@@ -1,0 +1,624 @@
+import React, { useEffect, useState } from 'react';
+import {
+  X,
+  PhoneCall,
+  MapPin,
+  GraduationCap,
+  Languages,
+  Clock,
+  MessageSquarePlus,
+  Briefcase,
+  History,
+  ShieldAlert,
+  Layers,
+  AlertTriangle,
+  Eye,
+  EyeOff,
+} from 'lucide-react';
+import { portalApi, type LeadDetailsResponse } from '../../services/dataProvider';
+import { LEAD_STATUSES, SLOT_LABELS, CLASSIFICATION_LABELS, type JobOpening, type LeadClassification, type LeadSlot, type LeadStatus, type UserRole } from '../../types/portal';
+import { StatusBadge } from './StatusBadge';
+import { formatRelativeTime } from '../../utils/statusStyles';
+
+interface LeadDetailDrawerProps {
+  leadId: string | null;
+  userRole: UserRole;
+  jobs: JobOpening[];
+  onClose: () => void;
+  onUpdated: () => void;
+  revealedPhone?: string | null;
+  revealedEmail?: string | null;
+  onRevealContact?: () => void;
+  onHideContact?: () => void;
+  contactBusy?: boolean;
+}
+
+export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, revealedPhone, revealedEmail, onRevealContact, onHideContact, contactBusy }: LeadDetailDrawerProps) {
+  const [details, setDetails] = useState<LeadDetailsResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [status, setStatus] = useState<LeadStatus>('New Lead');
+  const [slot, setSlot] = useState<LeadSlot>('unclassified');
+  const [slot2Reason, setSlot2Reason] = useState('');
+  const [classification, setClassification] = useState<LeadClassification>('unclassified');
+  const [rejectionReason, setRejectionReason] = useState('');
+  const [doNotContact, setDoNotContact] = useState(false);
+  const [consentGiven, setConsentGiven] = useState(true);
+  const [occupation, setOccupation] = useState('');
+  const [jobPreference, setJobPreference] = useState('');
+  const [region, setRegion] = useState('');
+  const [interviewAt, setInterviewAt] = useState('');
+  const [interviewNote, setInterviewNote] = useState('');
+  const [interviewStatus, setInterviewStatus] = useState('');
+  const [remark, setRemark] = useState('');
+  const [followUpAt, setFollowUpAt] = useState('');
+  const [jobOpeningId, setJobOpeningId] = useState<string>('');
+  const [saving, setSaving] = useState(false);
+  const [callBanner, setCallBanner] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!leadId) return;
+    let active = true;
+    setLoading(true);
+    setError(null);
+    setCallBanner(null);
+    portalApi
+      .getLeadDetails(leadId)
+      .then((res) => {
+        if (!active) return;
+        setDetails(res);
+        setStatus(res.lead.status);
+        setSlot(res.lead.slot || 'unclassified');
+        setSlot2Reason(res.lead.slot2_reason || '');
+        setClassification(res.lead.classification || 'unclassified');
+        setRejectionReason(res.lead.rejection_reason || '');
+        setDoNotContact(Boolean(res.lead.do_not_contact));
+        setConsentGiven(Boolean(res.lead.consent_given));
+        setOccupation(res.lead.occupation || '');
+        setJobPreference(res.lead.job_preference || '');
+        setRegion(res.lead.region || '');
+        setInterviewAt(res.lead.interview_at ? res.lead.interview_at.slice(0, 16) : '');
+        setInterviewNote(res.lead.interview_note || '');
+        setInterviewStatus(res.lead.interview_status || '');
+        setJobOpeningId(res.lead.job_opening_id || '');
+        setRemark('');
+        setFollowUpAt('');
+      })
+      .catch((err) => {
+        if (active) setError((err as Error).message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [leadId]);
+
+  if (!leadId) return null;
+
+  const isRecruiter = userRole === 'recruiter';
+  const matchedJobs = details
+    ? jobs.filter(
+        (j) =>
+          j.status === 'open' &&
+          j.required_languages.some((l) => l.toLowerCase() === details.lead.preferred_language.toLowerCase())
+      )
+    : [];
+
+  const handleClickToCall = async () => {
+    if (!details) return;
+    try {
+      const res = await portalApi.logClickToCall(details.lead.id);
+      setCallBanner(
+        isRecruiter
+          ? `Dialing ${details.lead.full_name} — Call logged at ${new Date().toLocaleTimeString()}`
+          : `Dialing ${res.phone} — Call logged at ${new Date().toLocaleTimeString()}`
+      );
+      window.location.href = `tel:${res.phone.replace(/[^+\d]/g, '')}`;
+      const refreshed = await portalApi.getLeadDetails(details.lead.id);
+      setDetails(refreshed);
+      onUpdated();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleSaveUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!details) return;
+    if (slot === 'slot2_reason' && !slot2Reason.trim()) {
+      setError('Every Slot 2 candidate must have a noted reason before saving.');
+      return;
+    }
+    if ((classification === 'rejected' || status === 'Rejected') && !rejectionReason.trim()) {
+      setError('A mandatory rejection reason is required before closing a candidate as Rejected.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await portalApi.updateLeadStatus(details.lead.id, {
+        status,
+        slot,
+        slot2Reason: slot === 'slot2_reason' ? slot2Reason.trim() : undefined,
+        remark,
+        callOutcome: `Status → ${status} (${CLASSIFICATION_LABELS[classification]})`,
+        followUpAt: followUpAt ? new Date(followUpAt).toISOString() : null,
+        jobOpeningId: jobOpeningId || null,
+        classification,
+        rejectionReason: rejectionReason.trim(),
+        doNotContact,
+        consentGiven,
+        occupation,
+        jobPreference,
+        region,
+        interviewAt: interviewAt ? new Date(interviewAt).toISOString() : null,
+        interviewNote,
+        interviewStatus,
+      });
+      const refreshed = await portalApi.getLeadDetails(details.lead.id);
+      setDetails(refreshed);
+      setRemark('');
+      setFollowUpAt('');
+      onUpdated();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const carryoverInfo = (() => {
+    if (!details?.lead.carryover_expires_at) return null;
+    const msLeft = new Date(details.lead.carryover_expires_at).getTime() - Date.now();
+    if (msLeft <= 0) return '2-Day Carryover Expired';
+    const hrs = Math.ceil(msLeft / (1000 * 60 * 60));
+    return `${hrs}h left in 2-day window`;
+  })();
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end bg-[#061020]/50 backdrop-blur-xs animate-fade-in">
+      <div className="flex h-full w-full max-w-xl animate-slide-in-right flex-col bg-white shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-200 bg-[#0a192f] px-6 py-4 text-white">
+          <div>
+            <p className="text-[11px] font-semibold tracking-wider text-blue-300 uppercase">
+              Candidate Workspace {details?.lead.client_name ? `• ${details.lead.client_name}` : ''}
+            </p>
+            <h3 className="font-display text-lg font-bold">
+              {details ? details.lead.full_name : 'Loading Candidate...'}
+            </h3>
+          </div>
+          <button onClick={onClose} className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-6">
+          {loading && <div className="py-12 text-center text-sm text-slate-500">Loading candidate records...</div>}
+          {error && (
+            <div className="mb-4 flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {details && (
+            <div className="space-y-6">
+              {isRecruiter && (
+                <div className="flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800">
+                  <ShieldAlert className="h-4 w-4 shrink-0" />
+                  <span>Protected PII mode: bulk copying and exporting are disabled. Use Click-to-Call to dial.</span>
+                </div>
+              )}
+
+              {callBanner && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+                  {callBanner}
+                </div>
+              )}
+
+              {/* Candidate Card */}
+              <div
+                className={`rounded-xl border border-slate-200 bg-slate-50/70 p-4 ${isRecruiter ? 'no-bulk-copy' : ''}`}
+                onCopy={isRecruiter ? (e) => e.preventDefault() : undefined}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="font-display text-base font-bold text-[#0a192f]">{details.lead.full_name}</h4>
+                      <StatusBadge status={details.lead.status} />
+                    </div>
+                    <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                      {isRecruiter ? (
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className={`font-mono font-semibold ${revealedPhone ? 'text-[#0a192f]' : 'tracking-widest text-slate-400'}`}>
+                            {revealedPhone || '✕✕✕✕'}
+                          </span>
+                          {revealedPhone ? (
+                            <button
+                              type="button"
+                              onClick={onHideContact}
+                              title="Hide contact details"
+                              className="rounded-md p-1 text-slate-400 transition hover:bg-slate-200 hover:text-slate-700"
+                            >
+                              <EyeOff className="h-3.5 w-3.5" />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={onRevealContact}
+                              disabled={contactBusy}
+                              title="Reveal contact details (logged)"
+                              className="rounded-md p-1 text-blue-500 transition hover:bg-blue-50 hover:text-blue-700 disabled:opacity-50"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </span>
+                      ) : (
+                        details.lead.phone
+                      )}{' '}
+                      • Source: {details.lead.source_batch}
+                      {details.lead.circulation_count > 0 && ` • Circulated ${details.lead.circulation_count}x`}
+                    </p>
+                    {details.lead.email && (
+                      <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
+                        {isRecruiter ? (
+                          <span className={`font-mono ${revealedEmail ? 'font-semibold text-[#0a192f]' : 'tracking-widest text-slate-400'}`}>
+                            {revealedEmail || '✕✕✕✕'}
+                          </span>
+                        ) : (
+                          details.lead.email
+                        )}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleClickToCall}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700"
+                  >
+                    <PhoneCall className="h-3.5 w-3.5" />
+                    Click-to-Call
+                  </button>
+                </div>
+
+                <div className="mt-3 flex flex-wrap gap-2 text-[11px]">
+                  <span className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-0.5 font-semibold text-[#0a192f] ring-1 ring-slate-200">
+                    <Layers className="h-3 w-3 text-blue-600" />
+                    {SLOT_LABELS[details.lead.slot]}
+                  </span>
+                  <span className={`inline-flex items-center rounded-md px-2 py-0.5 font-semibold ring-1 ${
+                    details.lead.classification === 'interested'
+                      ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                      : details.lead.classification === 'pending'
+                        ? 'bg-amber-50 text-amber-800 ring-amber-200'
+                        : details.lead.classification === 'rejected'
+                          ? 'bg-rose-50 text-rose-700 ring-rose-200'
+                          : 'bg-slate-100 text-slate-600 ring-slate-200'
+                  }`}>
+                    {CLASSIFICATION_LABELS[details.lead.classification]}
+                  </span>
+                  {details.lead.do_not_contact && (
+                    <span className="inline-flex items-center rounded-md bg-rose-50 px-2 py-0.5 font-semibold text-rose-700 ring-1 ring-rose-200">Do Not Contact</span>
+                  )}
+                  {!details.lead.consent_given && (
+                    <span className="inline-flex items-center rounded-md bg-amber-50 px-2 py-0.5 font-semibold text-amber-800 ring-1 ring-amber-200">Consent Missing</span>
+                  )}
+                  {carryoverInfo && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 font-semibold text-amber-800 ring-1 ring-amber-200">
+                      <Clock className="h-3 w-3" />
+                      {carryoverInfo}
+                    </span>
+                  )}
+                </div>
+
+                <div className="mt-4 grid grid-cols-3 gap-3 text-xs">
+                  <div className="flex items-center gap-1.5 text-slate-600">
+                    <GraduationCap className="h-3.5 w-3.5 text-slate-400" />
+                    <span>{details.lead.education || 'Not specified'}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-slate-600">
+                    <MapPin className="h-3.5 w-3.5 text-slate-400" />
+                    <span>{details.lead.city || 'Pan India'}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-slate-600">
+                    <Languages className="h-3.5 w-3.5 text-slate-400" />
+                    <span className="font-semibold text-[#0a192f]">{details.lead.preferred_language}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Relevant Job Openings */}
+              <div>
+                <h5 className="mb-2 flex items-center gap-1.5 text-xs font-bold tracking-wide text-slate-600 uppercase">
+                  <Briefcase className="h-3.5 w-3.5" />
+                  Language-Matched Job Openings ({matchedJobs.length})
+                </h5>
+                <div className="grid gap-2">
+                  {matchedJobs.slice(0, 3).map((j) => (
+                    <div
+                      key={j.id}
+                      onClick={() => setJobOpeningId(j.id)}
+                      className={`cursor-pointer rounded-lg border p-3 text-xs transition ${
+                        jobOpeningId === j.id
+                          ? 'border-blue-600 bg-blue-50/70'
+                          : 'border-slate-200 bg-white hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-[#0a192f]">{j.title}</span>
+                        <span className="font-medium text-emerald-700">{j.salary_range}</span>
+                      </div>
+                      <p className="mt-0.5 text-slate-500">
+                        {j.client_name} • {j.city} • {j.positions_total - j.positions_filled} open slots
+                      </p>
+                      {j.description && <p className="mt-1 line-clamp-2 text-[10px] text-slate-500">{j.description}</p>}
+                    </div>
+                  ))}
+                  {matchedJobs.length === 0 && (
+                    <p className="text-xs text-slate-500">No active openings matching {details.lead.preferred_language}.</p>
+                  )}
+                </div>
+              </div>
+
+              {/* Update Slot, Status, Mandatory Reason & Follow-up Form */}
+              <form onSubmit={handleSaveUpdate} className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+                <h5 className="flex items-center gap-1.5 text-xs font-bold tracking-wide text-[#0a192f] uppercase">
+                  <MessageSquarePlus className="h-3.5 w-3.5 text-blue-600" />
+                  Classify Slot, Log Call & Update Status
+                </h5>
+
+                {/* 3-Slot Selector */}
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700">Candidate Data Slot</label>
+                  <div className={`grid grid-cols-1 gap-2 ${isRecruiter ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSlot('slot1_yes');
+                        if (status === 'New Lead' || status === 'Not Interested') setStatus('Interested');
+                      }}
+                      className={`rounded-lg border p-2 text-left text-[11px] font-semibold transition ${
+                        slot === 'slot1_yes'
+                          ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
+                          : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <p>Slot 1: Said Yes</p>
+                      <p className="font-normal text-slate-500">₹500 on company join</p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSlot('slot2_reason');
+                        if (status === 'New Lead' || status === 'Interested') setStatus('Not Interested');
+                      }}
+                      className={`rounded-lg border p-2 text-left text-[11px] font-semibold transition ${
+                        slot === 'slot2_reason'
+                          ? 'border-amber-600 bg-amber-50 text-amber-900'
+                          : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <p>Slot 2: Reason Noted</p>
+                      <p className="font-normal text-slate-500">Circulates to other TLs</p>
+                    </button>
+                    {!isRecruiter && (
+                      <button
+                        type="button"
+                        onClick={() => setSlot('slot3_referral')}
+                        className={`rounded-lg border p-2 text-left text-[11px] font-semibold transition ${
+                          slot === 'slot3_referral'
+                            ? 'border-blue-600 bg-blue-50 text-blue-900'
+                            : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        <p>Slot 3: Referral</p>
+                        <p className="font-normal text-slate-500">₹1,000 on company join</p>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Interested / Pending / Rejected classification */}
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700">Candidate Classification</label>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {(['unclassified', 'interested', 'pending', 'rejected'] as LeadClassification[]).map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => {
+                          setClassification(c);
+                          if (c === 'interested' && (status === 'New Lead' || status === 'Not Interested')) setStatus('Interested');
+                          if (c === 'rejected') setStatus('Rejected');
+                          if (c === 'pending' && status === 'Rejected') setStatus('Contacted');
+                        }}
+                        className={`rounded-lg border px-2 py-2 text-[11px] font-semibold transition ${
+                          classification === c
+                            ? c === 'interested'
+                              ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
+                              : c === 'pending'
+                                ? 'border-amber-600 bg-amber-50 text-amber-900'
+                                : c === 'rejected'
+                                  ? 'border-rose-600 bg-rose-50 text-rose-900'
+                                  : 'border-blue-600 bg-blue-50 text-blue-900'
+                            : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        {CLASSIFICATION_LABELS[c]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {(classification === 'rejected' || status === 'Rejected') && (
+                  <div className="rounded-lg border border-rose-300 bg-rose-50/60 p-3">
+                    <label className="mb-1 block text-xs font-bold text-rose-900">Mandatory Rejection Reason *</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Not interested, salary mismatch, ineligible, do-not-contact request..."
+                      value={rejectionReason}
+                      onChange={(e) => setRejectionReason(e.target.value)}
+                      className="w-full rounded-lg border border-rose-300 bg-white px-3 py-2 text-xs focus:border-rose-600 focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                {slot === 'slot2_reason' && (
+                  <div className="rounded-lg border border-amber-300 bg-amber-50/60 p-3">
+                    <label className="mb-1 block text-xs font-bold text-amber-900">
+                      Mandatory Slot 2 Reason (Required for cross-client circulation) *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Wants higher fixed pay, prefers back-office over field sales, location issue..."
+                      value={slot2Reason}
+                      onChange={(e) => setSlot2Reason(e.target.value)}
+                      className="w-full rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs focus:border-amber-600 focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">Pipeline Status</label>
+                    <select
+                      value={status}
+                      onChange={(e) => setStatus(e.target.value as LeadStatus)}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium focus:border-blue-600 focus:outline-none"
+                    >
+                      {LEAD_STATUSES.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">Schedule Follow-up</label>
+                    <input
+                      type="datetime-local"
+                      value={followUpAt}
+                      onChange={(e) => setFollowUpAt(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">Client Job Opening</label>
+                    <select
+                      value={jobOpeningId}
+                      onChange={(e) => setJobOpeningId(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none"
+                    >
+                      <option value="">— Select Opening —</option>
+                      {jobs.map((j) => (
+                        <option key={j.id} value={j.id}>
+                          {j.title} ({j.client_name})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">Occupation</label>
+                    <input value={occupation} onChange={(e) => setOccupation(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">Job Preference</label>
+                    <input value={jobPreference} onChange={(e) => setJobPreference(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">Region</label>
+                    <input value={region} onChange={(e) => setRegion(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">Schedule Interview</label>
+                    <input type="datetime-local" value={interviewAt} onChange={(e) => setInterviewAt(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">Interview Status</label>
+                    <select value={interviewStatus} onChange={(e) => setInterviewStatus(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none">
+                      <option value="">— None —</option>
+                      <option value="Scheduled">Scheduled</option>
+                      <option value="Completed">Completed</option>
+                      <option value="Cancelled">Cancelled</option>
+                      <option value="No Show">No Show</option>
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">Interview Note</label>
+                    <input value={interviewNote} onChange={(e) => setInterviewNote(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none" />
+                  </div>
+                  <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-[11px] text-blue-900 sm:col-span-2">
+                    Incentive retention is configured by Admin (default 60 days). Regular ₹500, shared pool ₹700, self-referral ₹1,000, cross-team referral split 30/70.
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-4 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                    <input type="checkbox" checked={consentGiven} onChange={(e) => setConsentGiven(e.target.checked)} /> Consent to contact
+                  </label>
+                  <label className="flex items-center gap-2 text-xs font-semibold text-rose-700">
+                    <input type="checkbox" checked={doNotContact} onChange={(e) => setDoNotContact(e.target.checked)} /> Do Not Contact
+                  </label>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">Call Remarks</label>
+                  <textarea
+                    rows={2}
+                    placeholder="Capture screening notes, salary expectation, notice period..."
+                    value={remark}
+                    onChange={(e) => setRemark(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="rounded-lg bg-[#0a192f] px-4 py-2 text-xs font-semibold text-white hover:bg-[#112240] disabled:opacity-60"
+                  >
+                    {saving ? 'Saving...' : 'Save Slot, Status & Remark'}
+                  </button>
+                </div>
+              </form>
+
+              {/* Status Change History Timeline */}
+              <div>
+                <h5 className="mb-2.5 flex items-center gap-1.5 text-xs font-bold tracking-wide text-slate-600 uppercase">
+                  <History className="h-3.5 w-3.5" />
+                  Audit & Status Change Trail ({details.history.length})
+                </h5>
+                <div className="space-y-2.5">
+                  {details.history.map((h) => (
+                    <div key={h.id} className="flex items-start gap-3 rounded-lg border border-slate-100 bg-slate-50 p-3 text-xs">
+                      <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <div className="flex-1">
+                        <div className="flex flex-wrap items-center justify-between gap-1">
+                          <span className="font-semibold text-[#0a192f]">
+                            {h.old_status ? `${h.old_status} → ${h.new_status}` : h.new_status}
+                          </span>
+                          <span className="text-[11px] text-slate-400">{formatRelativeTime(h.changed_at)}</span>
+                        </div>
+                        {h.remark && <p className="mt-1 text-slate-600">{h.remark}</p>}
+                        <p className="mt-1 text-[11px] text-slate-400">Updated by {h.changed_by_name}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
