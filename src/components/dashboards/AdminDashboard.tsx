@@ -232,6 +232,13 @@ export function AdminDashboard() {
     loadAll();
   }, [loadAll]);
 
+  // Close any open modal/drawer when switching tabs
+  useEffect(() => {
+    setUserModalOpen(false);
+    setTeamModalOpen(false);
+    setSelectedLeadId(null);
+  }, [activeTab]);
+
   const referralLeads = leads.filter(
     (l) => l.slot === 'slot3_referral' || l.lead_kind === 'self_referral' || Boolean(l.referred_by)
   );
@@ -1852,9 +1859,10 @@ export function AdminDashboard() {
 
       {/* Create / Edit User Modal */}
       {userModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#061020]/60 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#061020]/60 p-4 backdrop-blur-xs" onClick={() => setUserModalOpen(false)}>
           <form
             onSubmit={handleSaveUser}
+            onClick={(e) => e.stopPropagation()}
             className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4"
           >
             <h3 className="font-display text-base font-bold text-[#0a192f]">
@@ -1993,9 +2001,10 @@ export function AdminDashboard() {
 
       {/* Create Team Modal (Client-Wise & Role-Wise) */}
       {teamModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#061020]/60 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#061020]/60 p-4 backdrop-blur-xs" onClick={() => setTeamModalOpen(false)}>
           <form
             onSubmit={handleCreateTeam}
+            onClick={(e) => e.stopPropagation()}
             className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4"
           >
             <h3 className="font-display text-base font-bold text-[#0a192f]">

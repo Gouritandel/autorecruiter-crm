@@ -178,8 +178,8 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
   })();
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-[#061020]/50 backdrop-blur-xs animate-fade-in">
-      <div className="flex h-full w-full max-w-xl animate-slide-in-right flex-col bg-white shadow-2xl">
+    <div className="fixed inset-0 z-50 flex justify-end bg-[#061020]/50 backdrop-blur-xs animate-fade-in" onClick={onClose}>
+      <div className="flex h-full w-full max-w-xl animate-slide-in-right flex-col bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-slate-200 bg-[#0a192f] px-6 py-4 text-white">
           <div>
             <p className="text-[11px] font-semibold tracking-wider text-blue-300 uppercase">

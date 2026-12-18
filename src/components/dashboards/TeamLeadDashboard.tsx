@@ -182,6 +182,11 @@ export function TeamLeadDashboard() {
     loadAll();
   }, [loadAll]);
 
+  // Close the lead drawer when switching tabs
+  useEffect(() => {
+    setSelectedLeadId(null);
+  }, [activeTab]);
+
   const primaryTeam = teams[0];
   const unassignedCount = leads.filter((l) => !l.assigned_to).length;
   const expiredCarryoverCount = leads.filter(

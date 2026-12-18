@@ -173,6 +173,14 @@ export function RecruiterDashboard() {
     setRevealedContact(null);
   }, [activeTab]);
 
+  // Close any open modal/drawer when switching tabs
+  useEffect(() => {
+    setRequestOpen(false);
+    setRefModalOpen(false);
+    setTransferTarget(null);
+    setSelectedLeadId(null);
+  }, [activeTab]);
+
   useEffect(() => {
     const onVisibility = () => {
       if (document.hidden) setRevealedContact(null);
@@ -1061,8 +1069,8 @@ export function RecruiterDashboard() {
       )}
 
       {requestOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#061020]/60 p-4 backdrop-blur-xs">
-          <form onSubmit={handleRequestMore} className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#061020]/60 p-4 backdrop-blur-xs" onClick={() => setRequestOpen(false)}>
+          <form onSubmit={handleRequestMore} onClick={(e) => e.stopPropagation()} className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
             <div><h3 className="font-display text-base font-bold text-[#0a192f]">Request More Leads</h3><p className="text-xs text-slate-500">Ask your Team Lead for an additional batch of {workspace?.batchSize ?? 5} leads.</p></div>
             <textarea value={requestNote} onChange={(e) => setRequestNote(e.target.value)} rows={3} placeholder="Reason or availability note (optional)" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
             <div className="flex justify-end gap-2"><button type="button" onClick={() => setRequestOpen(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700">Cancel</button><button type="submit" disabled={requesting} className="rounded-lg bg-[#0a192f] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">{requesting ? 'Submitting...' : 'Submit Request'}</button></div>
@@ -1071,8 +1079,8 @@ export function RecruiterDashboard() {
       )}
 
       {refModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#061020]/60 p-4 backdrop-blur-xs">
-          <form onSubmit={handleSubmitReferral} className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#061020]/60 p-4 backdrop-blur-xs" onClick={() => setRefModalOpen(false)}>
+          <form onSubmit={handleSubmitReferral} onClick={(e) => e.stopPropagation()} className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
             <div><h3 className="font-display text-base font-bold text-[#0a192f]">Add Personal Referral</h3><p className="text-xs text-slate-500">Referral incentive: ₹{incentiveAmounts?.selfReferral ?? 1000} after retention.</p></div>
             {refError && <div className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-700">{refError}</div>}
             <div className="grid grid-cols-2 gap-3">
@@ -1095,8 +1103,8 @@ export function RecruiterDashboard() {
       )}
 
       {transferTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#061020]/60 p-4 backdrop-blur-xs">
-          <form onSubmit={handleTransfer} className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#061020]/60 p-4 backdrop-blur-xs" onClick={() => setTransferTarget(null)}>
+          <form onSubmit={handleTransfer} onClick={(e) => e.stopPropagation()} className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
             <div><h3 className="font-display text-base font-bold text-[#0a192f]">Transfer Candidate</h3><p className="text-xs text-slate-500">{transferTarget.full_name} • {transferTarget.preferred_language} • {transferTarget.city}</p></div>
             <div><label className="mb-1 block text-xs font-semibold text-slate-700">Destination Team</label><select required value={transferTeamId} onChange={(e) => setTransferTeamId(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="">Select team...</option>{transferTeams.map((t) => <option key={t.id} value={t.id}>{t.client_name} — {t.name} ({t.job_title})</option>)}</select></div>
             <div><label className="mb-1 block text-xs font-semibold text-slate-700">Note for Team Lead</label><textarea value={transferNote} onChange={(e) => setTransferNote(e.target.value)} rows={3} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
