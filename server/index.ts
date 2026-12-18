@@ -174,6 +174,87 @@ function incentivesEnabled(): boolean {
   return getSetting('incentives_enabled', '1') !== '0';
 }
 
+// Creates referral incentive ledger entries for a lead that already converted before approval.
+// Mirrors the conversion-time logic in PATCH /api/leads/:id/status.
+function createReferralConversionEarnings(lead: Record<string, unknown>): number {
+  const leadId = String(lead.id);
+  const existing = (db.prepare('SELECT COUNT(*) as cnt FROM recruiter_earnings WHERE lead_id = ?').get(leadId) as { cnt: number }).cnt;
+  if (existing > 0) return 0;
+
+  const referredById = lead.referred_by ? String(lead.referred_by) : null;
+  const converterId = lead.assigned_to ? String(lead.assigned_to) : referredById;
+  if (!converterId) return 0;
+
+  const joinedCompanyAt = lead.joined_company_at ? String(lead.joined_company_at) : new Date().toISOString();
+  const reqVesting = Number(lead.vesting_days_required || retentionDays());
+  const tenureCompleted = daysBetween(joinedCompanyAt) >= reqVesting ? 1 : 0;
+
+  const referrerProfile = referredById
+    ? (db.prepare('SELECT team_id FROM profiles WHERE id = ?').get(referredById) as { team_id: string | null } | undefined)
+    : undefined;
+  const converterProfile = db.prepare('SELECT team_id FROM profiles WHERE id = ?').get(converterId) as
+    | { team_id: string | null }
+    | undefined;
+  const isCrossTeamReferral = Boolean(
+    referredById &&
+      referredById !== converterId &&
+      referrerProfile?.team_id &&
+      converterProfile?.team_id &&
+      String(referrerProfile.team_id) !== String(converterProfile.team_id)
+  );
+
+  const entries: Array<{ recruiterId: string; incentiveType: string; amount: number; note: string }> = [];
+  if (isCrossTeamReferral) {
+    const total = Math.max(1, Math.round(numericSetting('cross_team_referral_total', 1000)));
+    const originPct = Math.min(90, Math.max(0, Math.round(numericSetting('cross_team_origin_percent', 30))));
+    const originAmount = Math.round((total * originPct) / 100);
+    entries.push(
+      { recruiterId: referredById!, incentiveType: 'cross_team_origin', amount: originAmount, note: `Cross-team referral origin share (${originPct}%)` },
+      { recruiterId: converterId, incentiveType: 'cross_team_converting', amount: total - originAmount, note: `Cross-team referral converting share (${100 - originPct}%)` }
+    );
+  } else {
+    entries.push({
+      recruiterId: converterId,
+      incentiveType: 'self_referral',
+      amount: Math.round(numericSetting('self_referral_incentive', 1000)),
+      note: 'Self-referral conversion',
+    });
+  }
+
+  const insertEarning = db.prepare(`
+    INSERT INTO recruiter_earnings (
+      id, recruiter_id, lead_id, client_id, job_opening_id, incentive_type, amount,
+      candidate_joined_at, vesting_days_required, recruiter_notice_completed,
+      candidate_tenure_completed, status, notes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'pending', ?)
+  `);
+  let created = 0;
+  for (const entry of entries) {
+    if (!entry.recruiterId) continue;
+    insertEarning.run(
+      crypto.randomUUID(),
+      entry.recruiterId,
+      leadId,
+      lead.client_id ? String(lead.client_id) : null,
+      lead.job_opening_id ? String(lead.job_opening_id) : null,
+      entry.incentiveType,
+      entry.amount,
+      joinedCompanyAt,
+      reqVesting,
+      tenureCompleted,
+      `${entry.note} — eligible after ${reqVesting} days of employment`
+    );
+    notifyUser(
+      entry.recruiterId,
+      'Referral Incentive Pending',
+      `₹${entry.amount} referral incentive recorded for ${String(lead.full_name)}. It becomes eligible after the ${reqVesting}-day retention period.`,
+      leadId
+    );
+    created++;
+  }
+  return created;
+}
+
 function loginBonusAmount(): number {
   return Math.max(0, Math.round(numericSetting('login_bonus_amount', 500)));
 }
@@ -478,6 +559,7 @@ function enrichLeadRow(row: Record<string, unknown>) {
     origin_team_id: row.origin_team_id ? String(row.origin_team_id) : null,
     origin_client_id: row.origin_client_id ? String(row.origin_client_id) : null,
     lead_kind: String(row.lead_kind || 'team'),
+    referral_status: String(row.referral_status || 'pending'),
     interview_at: row.interview_at ? String(row.interview_at) : null,
     interview_note: String(row.interview_note || ''),
     interview_status: String(row.interview_status || ''),
@@ -1457,6 +1539,207 @@ app.post('/api/leads/referral', requireAuth, (req: AuthenticatedRequest, res) =>
   });
 
   res.status(201).json({ id });
+});
+
+// Referral approval decision by Admin / Team Lead (controls self-referral incentive eligibility)
+app.patch('/api/leads/:id/referral-decision', requireAuth, requireRole('admin', 'team_lead'), (req: AuthenticatedRequest, res) => {
+  const u = req.user!;
+  const leadId = String(req.params.id);
+  const decision = String(req.body?.decision || '');
+  if (decision !== 'approve' && decision !== 'reject') {
+    res.status(400).json({ error: 'Decision must be approve or reject' });
+    return;
+  }
+
+  const lead = db.prepare('SELECT * FROM candidate_leads WHERE id = ?').get(leadId) as Record<string, unknown> | undefined;
+  if (!lead) {
+    res.status(404).json({ error: 'Lead not found' });
+    return;
+  }
+  const isReferral =
+    Boolean(lead.referred_by) ||
+    String(lead.slot || '') === 'slot3_referral' ||
+    String(lead.lead_kind || '') === 'self_referral';
+  if (!isReferral) {
+    res.status(400).json({ error: 'This lead is not a referral' });
+    return;
+  }
+  if (String(lead.referral_status || 'pending') !== 'pending') {
+    res.status(409).json({ error: 'This referral has already been decided' });
+    return;
+  }
+
+  if (u.role === 'team_lead') {
+    const ownedTeams = getLeadTeamIdsForLead(u.id);
+    if (ownedTeams.length === 0) {
+      res.status(403).json({ error: 'No teams assigned to you' });
+      return;
+    }
+    const placeholders = ownedTeams.map(() => '?').join(',');
+    const inScope = db
+      .prepare(
+        `SELECT 1 FROM candidate_leads cl WHERE cl.id = ? AND (cl.team_id IN (${placeholders}) OR cl.assigned_to IN (SELECT id FROM profiles WHERE team_id IN (${placeholders})))`
+      )
+      .get(leadId, ...ownedTeams, ...ownedTeams);
+    if (!inScope) {
+      res.status(403).json({ error: 'You can only decide referrals for your own team' });
+      return;
+    }
+  }
+
+  const nextStatus = decision === 'approve' ? 'approved' : 'rejected';
+  const nowIso = new Date().toISOString();
+  db.prepare('UPDATE candidate_leads SET referral_status = ?, updated_at = ? WHERE id = ?').run(nextStatus, nowIso, leadId);
+  db.prepare(`
+    INSERT INTO lead_status_history (id, lead_id, old_status, new_status, remark, changed_by, changed_by_name)
+    VALUES (?, ?, NULL, ?, ?, ?, ?)
+  `).run(
+    crypto.randomUUID(),
+    leadId,
+    nextStatus === 'approved' ? 'Referral Approved' : 'Referral Rejected',
+    `Referral ${nextStatus} by ${u.full_name}`,
+    u.id,
+    u.full_name
+  );
+
+  const referrerId = lead.referred_by ? String(lead.referred_by) : lead.assigned_to ? String(lead.assigned_to) : null;
+  if (referrerId) {
+    notifyUser(
+      referrerId,
+      nextStatus === 'approved' ? 'Referral Approved' : 'Referral Rejected',
+      `Your referral ${String(lead.full_name)} was ${nextStatus} by ${u.full_name}.`,
+      leadId
+    );
+  }
+  writeAuditLog(u, nextStatus === 'approved' ? 'REFERRAL_APPROVED' : 'REFERRAL_REJECTED', 'candidate_lead', leadId, {
+    candidate_name: lead.full_name,
+    referral_status: nextStatus,
+  });
+
+  // If the candidate already converted before approval, create the referral incentive now
+  if (nextStatus === 'approved' && lead.joined_company_at && incentivesEnabled()) {
+    createReferralConversionEarnings({ ...lead, referral_status: 'approved' });
+  }
+
+  res.json({ ok: true, referral_status: nextStatus });
+});
+
+// ======================== ANNOUNCEMENTS / ALERTS ========================
+function announcementVisibleTo(u: NonNullable<AuthenticatedRequest['user']>, a: Record<string, unknown>): boolean {
+  if (u.role === 'admin') return true;
+  if (!Number(a.is_active)) return false;
+  const audience = String(a.audience || 'all');
+  const teamId = a.team_id ? String(a.team_id) : null;
+  if (audience === 'all') return true;
+  if (audience === 'team_lead') return u.role === 'team_lead';
+  if (audience === 'recruiter') return u.role === 'recruiter';
+  if (audience === 'team' && teamId) {
+    if (u.role === 'recruiter') return u.team_id === teamId;
+    if (u.role === 'team_lead') {
+      return u.team_id === teamId || getLeadTeamIdsForLead(u.id).includes(teamId);
+    }
+  }
+  return false;
+}
+
+app.get('/api/announcements', requireAuth, (req: AuthenticatedRequest, res) => {
+  const u = req.user!;
+  const rows = db
+    .prepare('SELECT * FROM announcements ORDER BY created_at DESC LIMIT 50')
+    .all() as Array<Record<string, unknown>>;
+  const visible = rows.filter((a) => announcementVisibleTo(u, a));
+  res.json(
+    visible.map((a) => ({
+      id: String(a.id),
+      title: String(a.title),
+      message: String(a.message),
+      audience: String(a.audience || 'all'),
+      team_id: a.team_id ? String(a.team_id) : null,
+      team_name: a.team_id
+        ? String((db.prepare('SELECT name FROM teams WHERE id = ?').get(String(a.team_id)) as { name?: string } | undefined)?.name || '')
+        : undefined,
+      created_by: a.created_by ? String(a.created_by) : null,
+      created_by_name: String(a.created_by_name || ''),
+      created_by_role: String(a.created_by_role || ''),
+      is_active: Boolean(a.is_active),
+      created_at: String(a.created_at),
+      can_manage: u.role === 'admin' || (u.role === 'team_lead' && a.created_by === u.id),
+    }))
+  );
+});
+
+app.post('/api/announcements', requireAuth, (req: AuthenticatedRequest, res) => {
+  const u = req.user!;
+  const title = String(req.body?.title || '').trim();
+  const message = String(req.body?.message || '').trim();
+  if (!title || !message) {
+    res.status(400).json({ error: 'Title and message are required' });
+    return;
+  }
+
+  let audience = String(req.body?.audience || 'all');
+  let teamId: string | null = req.body?.team_id ? String(req.body.team_id) : null;
+
+  if (u.role === 'team_lead') {
+    // Team Leads can only announce to their own team's freelancers
+    const owned = getLeadTeamIdsForLead(u.id);
+    teamId = u.team_id || owned[0] || null;
+    if (!teamId) {
+      res.status(400).json({ error: 'You have no team to announce to' });
+      return;
+    }
+    audience = 'team';
+  } else if (u.role === 'recruiter') {
+    res.status(403).json({ error: 'Only Admins and Team Leads can post announcements' });
+    return;
+  } else {
+    if (!['all', 'team_lead', 'recruiter', 'team'].includes(audience)) {
+      res.status(400).json({ error: 'Invalid audience' });
+      return;
+    }
+    if (audience === 'team' && !teamId) {
+      res.status(400).json({ error: 'Select a team for team announcements' });
+      return;
+    }
+    if (audience !== 'team') teamId = null;
+  }
+
+  const id = crypto.randomUUID();
+  db.prepare(`
+    INSERT INTO announcements (id, title, message, audience, team_id, created_by, created_by_name, created_by_role, is_active)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+  `).run(id, title.slice(0, 140), message.slice(0, 1000), audience, teamId, u.id, u.full_name, u.role);
+  writeAuditLog(u, 'ANNOUNCEMENT_POSTED', 'announcement', id, { title, audience, team_id: teamId });
+  res.status(201).json({ id });
+});
+
+app.patch('/api/announcements/:id', requireAuth, requireRole('admin'), (req: AuthenticatedRequest, res) => {
+  const id = String(req.params.id);
+  const existing = db.prepare('SELECT * FROM announcements WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Announcement not found' });
+    return;
+  }
+  const isActive = req.body?.is_active === undefined ? Boolean(existing.is_active) : Boolean(req.body.is_active);
+  db.prepare('UPDATE announcements SET is_active = ? WHERE id = ?').run(isActive ? 1 : 0, id);
+  res.json({ ok: true, is_active: isActive });
+});
+
+app.delete('/api/announcements/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+  const u = req.user!;
+  const id = String(req.params.id);
+  const existing = db.prepare('SELECT * FROM announcements WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Announcement not found' });
+    return;
+  }
+  if (u.role !== 'admin' && existing.created_by !== u.id) {
+    res.status(403).json({ error: 'You can only delete your own announcements' });
+    return;
+  }
+  db.prepare('DELETE FROM announcements WHERE id = ?').run(id);
+  writeAuditLog(u, 'ANNOUNCEMENT_DELETED', 'announcement', id, { title: existing.title });
+  res.json({ ok: true });
 });
 
 // ======================== FREELANCER WORKSPACE, SHARED POOL & REQUESTS ========================
@@ -2641,8 +2924,15 @@ app.patch('/api/leads/:id/status', requireAuth, (req: AuthenticatedRequest, res)
             converterProfile?.team_id &&
             String(referrerProfile.team_id) !== String(converterProfile.team_id)
         );
+        const isReferralLead =
+          Boolean(referredById) ||
+          String(lead.slot || '') === 'slot3_referral' ||
+          String(lead.lead_kind || '') === 'self_referral';
+        const referralApproved = String(lead.referral_status || 'pending') === 'approved';
 
-        if (isCrossTeamReferral) {
+        if (isReferralLead && !referralApproved) {
+          // Referral incentive is only created after TL/Admin approves the referral
+        } else if (isCrossTeamReferral) {
           const total = Math.max(1, Math.round(numericSetting('cross_team_referral_total', 1000)));
           const originPct = Math.min(90, Math.max(0, Math.round(numericSetting('cross_team_origin_percent', 30))));
           const originAmount = Math.round((total * originPct) / 100);

@@ -1,5 +1,6 @@
 import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
 import type {
+  Announcement,
   AuditLog,
   AuthSession,
   CandidateLead,
@@ -616,6 +617,21 @@ export const portalApi = {
     });
   },
 
+  async decideReferral(leadId: string, decision: 'approve' | 'reject'): Promise<{ ok: boolean; referral_status: string }> {
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase
+        .from('candidate_leads')
+        .update({ referral_status: decision === 'approve' ? 'approved' : 'rejected' })
+        .eq('id', leadId);
+      if (error) throw new Error(error.message);
+      return { ok: true, referral_status: decision === 'approve' ? 'approved' : 'rejected' };
+    }
+    return apiFetch<{ ok: boolean; referral_status: string }>(`/api/leads/${leadId}/referral-decision`, {
+      method: 'PATCH',
+      body: JSON.stringify({ decision }),
+    });
+  },
+
   async transferLead(leadId: string, toTeamId: string, note = ''): Promise<{ id: string }> {
     return apiFetch<{ id: string }>(`/api/leads/${leadId}/transfer`, {
       method: 'POST',
@@ -632,6 +648,72 @@ export const portalApi = {
       method: 'PATCH',
       body: JSON.stringify({ decision }),
     });
+  },
+
+  async getAnnouncements(): Promise<Announcement[]> {
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase
+        .from('announcements')
+        .select('*')
+        .eq('is_active', true)
+        .order('created_at', { ascending: false })
+        .limit(50);
+      if (error) throw new Error(error.message);
+      return (data || []) as Announcement[];
+    }
+    return apiFetch<Announcement[]>('/api/announcements');
+  },
+
+  async createAnnouncement(payload: {
+    title: string;
+    message: string;
+    audience?: 'all' | 'team_lead' | 'recruiter' | 'team';
+    team_id?: string | null;
+  }): Promise<{ id: string }> {
+    if (isSupabaseConfigured && supabase) {
+      const { data: auth } = await supabase.auth.getUser();
+      const { data, error } = await supabase
+        .from('announcements')
+        .insert({
+          title: payload.title,
+          message: payload.message,
+          audience: payload.audience || 'all',
+          team_id: payload.team_id || null,
+          created_by: auth.user?.id || null,
+          created_by_name: '',
+          created_by_role: '',
+          is_active: true,
+        })
+        .select('id')
+        .single();
+      if (error) throw new Error(error.message);
+      return data as { id: string };
+    }
+    return apiFetch<{ id: string }>('/api/announcements', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async setAnnouncementActive(id: string, isActive: boolean): Promise<void> {
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('announcements').update({ is_active: isActive }).eq('id', id);
+      if (error) throw new Error(error.message);
+      return;
+    }
+    await apiFetch(`/api/announcements/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_active: isActive }),
+    });
+  },
+
+  async deleteAnnouncement(id: string): Promise<void> {
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('announcements').delete().eq('id', id);
+      if (error) throw new Error(error.message);
+      return;
+    }
+    await apiFetch(`/api/announcements/${id}`, { method: 'DELETE' });
   },
 
   async getSettings(): Promise<PortalSettings> {

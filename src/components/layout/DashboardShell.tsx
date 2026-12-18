@@ -1,19 +1,22 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Bell,
+  Search,
+
   ChevronLeft,
   ChevronRight,
   Database,
   KeyRound,
   LogOut,
   Menu,
+  Megaphone,
   ShieldCheck,
   X,
   CheckCheck,
   type LucideIcon,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import type { PortalNotification } from '../../types/portal';
+import type { Announcement, PortalNotification } from '../../types/portal';
 import { portalApi } from '../../services/dataProvider';
 import { ChangePasswordModal } from '../common/ChangePasswordModal';
 import { SessionTimeoutModal } from '../common/SessionTimeoutModal';
@@ -59,6 +62,43 @@ export function DashboardShell({
   const [notifOpen, setNotifOpen] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
 
+  const [compact, setCompact] = useState(() => localStorage.getItem('nt-density') === 'compact');
+  const [welcomeHidden, setWelcomeHidden] = useState(() => localStorage.getItem('nt-welcome-hidden') === '1');
+  const dismissWelcome = () => {
+    setWelcomeHidden(true);
+    localStorage.setItem('nt-welcome-hidden', '1');
+  };
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  useEffect(() => { localStorage.setItem('nt-density', compact ? 'compact' : 'comfortable'); }, [compact]);
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearchOpen(v => !v); }
+      if (e.key === 'Escape') { setSearchOpen(false); setNotifOpen(false); setMobileOpen(false); }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, []);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [dismissedAnnouncements, setDismissedAnnouncements] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('nt-dismissed-announcements') || '[]') as string[];
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    portalApi.getAnnouncements().then(setAnnouncements).catch(() => {});
+  }, []);
+  const dismissAnnouncement = (id: string) => {
+    setDismissedAnnouncements((prev) => {
+      const next = [...prev, id];
+      localStorage.setItem('nt-dismissed-announcements', JSON.stringify(next));
+      return next;
+    });
+  };
+  const visibleAnnouncements = announcements.filter((a) => a.is_active && !dismissedAnnouncements.includes(a.id));
+
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
   const mins = Math.floor(idleRemainingSeconds / 60);
@@ -88,7 +128,7 @@ export function DashboardShell({
           </div>
           {!collapsed && (
             <div className="min-w-0">
-              <p className="truncate font-display text-sm font-bold text-white">AutoRecruiter CRM</p>
+              <p className="truncate font-display text-sm font-bold text-white">Neuro Transformers</p>
               <p className="truncate text-[10px] font-medium tracking-wider text-blue-300 uppercase">
                 Recruitment Portal
               </p>
@@ -139,6 +179,7 @@ export function DashboardShell({
                   ? 'bg-gradient-to-r from-blue-600 to-violet-600 text-white shadow-lg shadow-indigo-950/40'
                   : 'text-slate-300 hover:translate-x-0.5 hover:bg-white/10 hover:text-white'
               }`}
+              aria-current={active ? "page" : undefined}
               title={collapsed ? item.label : undefined}
             >
               <div className="flex items-center gap-3 overflow-hidden">
@@ -180,7 +221,7 @@ export function DashboardShell({
   );
 
   return (
-    <div className="flex min-h-screen bg-slate-50">
+    <div className={`nt-shell flex min-h-screen bg-slate-50 ${compact ? 'nt-compact' : ''}`}>
       {/* Desktop Sidebar */}
       <aside
         className={`hidden shrink-0 transition-all duration-200 lg:block ${
@@ -215,6 +256,7 @@ export function DashboardShell({
           </div>
 
           <div className="flex items-center gap-2.5">
+            <button type="button" onClick={() => { setQuery(''); setSearchOpen(true); }} className="nt-search-trigger" aria-label="Search navigation"><Search className="h-4 w-4"/><span className="hidden xl:inline">Find a page</span><kbd className="hidden xl:inline">Ctrl K</kbd></button>
             {/* Database Mode Indicator */}
             <div
               className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold md:inline-flex ${
@@ -307,12 +349,45 @@ export function DashboardShell({
         </header>
 
         <main className="flex-1 p-4 sm:p-6">
+          {visibleAnnouncements.map((a) => (
+            <div
+              key={a.id}
+              className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-amber-200 bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 px-4 py-3 shadow-xs"
+            >
+              <div className="flex min-w-0 items-start gap-3">
+                <Megaphone className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-amber-900">{a.title}</p>
+                  <p className="mt-0.5 text-xs leading-relaxed text-amber-800">{a.message}</p>
+                  <p className="mt-1 text-[10px] font-semibold tracking-wide text-amber-600 uppercase">
+                    {a.created_by_name}
+                    {a.created_by_role ? ` • ${a.created_by_role.replace('_', ' ')}` : ''} •{' '}
+                    {formatRelativeTime(a.created_at)}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => dismissAnnouncement(a.id)}
+                aria-label="Dismiss announcement"
+                className="shrink-0 rounded-lg p-1 text-amber-500 transition hover:bg-amber-100 hover:text-amber-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          ))}
+          {!welcomeHidden && (
+            <section className="nt-welcome mb-6 cursor-pointer" onClick={dismissWelcome} title="Click to dismiss">
+              <div><p className="nt-eyebrow">YOUR RECRUITMENT WORKSPACE</p><h2>Welcome, {user?.full_name.split(' ')[0] || 'team member'}.</h2><p>Make every connection count.</p></div>
+              <div className="nt-welcome-actions"><span>{new Intl.DateTimeFormat('en-IN', { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date())}</span><button type="button" onClick={(e) => { e.stopPropagation(); setCompact(v => !v); }} aria-pressed={compact}>{compact ? 'Comfortable view' : 'Compact view'}</button><button type="button" onClick={(e) => { e.stopPropagation(); dismissWelcome(); }} aria-label="Dismiss welcome" className="rounded-lg border border-white/25 bg-white/10 px-2 py-1 text-[11px] font-semibold text-white hover:bg-white/20">✕</button></div>
+            </section>
+          )}
           <div key={activeTab} className="animate-fade-up">
             {children}
           </div>
         </main>
       </div>
 
+      {searchOpen && <div className="nt-command-backdrop" onClick={() => setSearchOpen(false)}><section role="dialog" aria-modal="true" aria-label="Find a page" className="nt-command" onClick={e => e.stopPropagation()}><div className="flex items-center gap-3 p-4 border-b border-slate-200"><Search className="h-5 w-5 text-indigo-600"/><input autoFocus value={query} onChange={e => setQuery(e.target.value)} placeholder="Search your workspace…" className="flex-1 min-w-0 outline-none"/><button aria-label="Close search" onClick={() => setSearchOpen(false)}><X className="h-5 w-5"/></button></div><div className="p-3 max-h-80 overflow-y-auto">{navItems.filter(n => n.label.toLowerCase().includes(query.toLowerCase())).map(n => <button key={n.id} className="nt-command-item" onClick={() => { onTabChange(n.id); setSearchOpen(false); }}><n.icon className="h-4 w-4"/>{n.label}<ChevronRight className="ml-auto h-4 w-4"/></button>)}{!navItems.some(n => n.label.toLowerCase().includes(query.toLowerCase())) && <p className="p-4 text-sm text-slate-500">No matching pages.</p>}</div></section></div>}
       <ChangePasswordModal open={pwOpen} onClose={() => setPwOpen(false)} />
       <SessionTimeoutModal />
     </div>

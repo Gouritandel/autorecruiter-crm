@@ -153,6 +153,7 @@ export interface CandidateLead {
   origin_team_id: string | null;
   origin_client_id: string | null;
   lead_kind: LeadKind;
+  referral_status?: 'pending' | 'approved' | 'rejected';
   interview_at: string | null;
   interview_note: string;
   interview_status: string;
@@ -186,6 +187,21 @@ export interface RecruiterEarning {
   paid_at: string | null;
   notes: string;
   created_at: string;
+}
+
+export interface Announcement {
+  id: string;
+  title: string;
+  message: string;
+  audience: 'all' | 'team_lead' | 'recruiter' | 'team';
+  team_id: string | null;
+  team_name?: string;
+  created_by: string | null;
+  created_by_name: string;
+  created_by_role: string;
+  is_active: boolean;
+  created_at: string;
+  can_manage?: boolean;
 }
 
 export interface LeadCirculation {

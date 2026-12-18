@@ -120,6 +120,7 @@ db.exec(`
     origin_team_id TEXT NULL,
     origin_client_id TEXT NULL,
     lead_kind TEXT NOT NULL DEFAULT 'team' CHECK (lead_kind IN ('team', 'shared_pool', 'self_referral', 'cross_team')),
+    referral_status TEXT NOT NULL DEFAULT 'pending' CHECK (referral_status IN ('pending', 'approved', 'rejected')),
     interview_at TEXT NULL,
     interview_note TEXT NOT NULL DEFAULT '',
     interview_status TEXT NOT NULL DEFAULT '',
@@ -222,6 +223,19 @@ db.exec(`
     message TEXT NOT NULL,
     lead_id TEXT NULL REFERENCES candidate_leads(id) ON DELETE SET NULL,
     is_read INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS announcements (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    audience TEXT NOT NULL DEFAULT 'all' CHECK (audience IN ('all', 'team_lead', 'recruiter', 'team')),
+    team_id TEXT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    created_by TEXT NULL REFERENCES profiles(id) ON DELETE SET NULL,
+    created_by_name TEXT NOT NULL DEFAULT '',
+    created_by_role TEXT NOT NULL DEFAULT '',
+    is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
@@ -350,6 +364,7 @@ ensureColumn('candidate_leads', 'pool_claimed_at', 'TEXT NULL');
 ensureColumn('candidate_leads', 'origin_team_id', 'TEXT NULL');
 ensureColumn('candidate_leads', 'origin_client_id', 'TEXT NULL');
 ensureColumn('candidate_leads', 'lead_kind', "TEXT NOT NULL DEFAULT 'team'");
+ensureColumn('candidate_leads', 'referral_status', "TEXT NOT NULL DEFAULT 'pending'");
 ensureColumn('candidate_leads', 'interview_at', 'TEXT NULL');
 ensureColumn('candidate_leads', 'interview_note', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('candidate_leads', 'interview_status', "TEXT NOT NULL DEFAULT ''");

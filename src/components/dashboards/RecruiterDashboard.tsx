@@ -275,6 +275,19 @@ export function RecruiterDashboard() {
     return batches.find((b) => b.unlocked && b.processed < b.total) || null;
   }, [batches]);
 
+  const completedBatches = batches.filter(b => b.total > 0 && b.processed >= b.total).length;
+  const [celebrate, setCelebrate] = useState(false);
+  const previousCompleted = React.useRef<number | null>(null);
+  useEffect(() => {
+    if (!workspace) return;
+    const previous = previousCompleted.current;
+    previousCompleted.current = completedBatches;
+    if (previous !== null && completedBatches > previous) {
+      setCelebrate(true);
+      const timer = window.setTimeout(() => setCelebrate(false), 3500);
+      return () => window.clearTimeout(timer);
+    }
+  }, [workspace, completedBatches]);
   const displayBatchNumber = viewBatch ?? activeBatch?.batch_number ?? batches[batches.length - 1]?.batch_number ?? 0;
   const displayLeads = useMemo(
     () => leads.filter((l) => l.batch_number === displayBatchNumber).sort((a, b) => a.full_name.localeCompare(b.full_name)),
@@ -604,6 +617,8 @@ export function RecruiterDashboard() {
 
       {activeTab === 'batch' && workspace && (
         <div className="space-y-6">
+          <section className="nt-mission"><div><p className="nt-eyebrow">BATCH MISSION</p><h2>{activeBatch ? `Batch ${activeBatch.batch_number} · Keep going!` : batches.length ? 'All assigned batches processed' : 'Ready for your first batch?'}</h2><p>{completedBatches} completed {completedBatches === 1 ? 'batch' : 'batches'} · Every candidate deserves a great experience.</p><div className="nt-steps">{Array.from({length: activeBatch?.total ?? workspace.batchSize ?? 5}, (_, i) => <span key={i} className={i < (activeBatch?.processed ?? 0) ? 'done' : ''}>{i < (activeBatch?.processed ?? 0) ? '✓' : i+1}</span>)}</div></div><div className="nt-ring" style={{background: `conic-gradient(#a7f3d0 ${(activeBatch ? activeBatch.processed / Math.max(1, activeBatch.total) : batches.length ? 1 : 0)*100}%, #ffffff24 0)`}}><div>{activeBatch ? `${activeBatch.processed}/${activeBatch.total}` : batches.length ? '✓' : '0'}<small>Processed</small></div></div></section>
+          {celebrate && <div className="nt-celebrate" role="status">🎉 Batch completed! Great work.<button onClick={() => setCelebrate(false)} aria-label="Dismiss celebration">×</button>{Array.from({length: 20}, (_, i) => <i key={i} style={{left: `${i*5}%`, animationDelay: `${i%5*0.09}s`, background: ['#a78bfa','#34d399','#fbbf24','#60a5fa'][i%4]}}/>)}</div>}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
             <KpiCard label="Current Batch" value={activeBatch ? `${activeBatch.processed}/${activeBatch.total}` : 'Complete'} subtitle={activeBatch ? `Batch ${activeBatch.batch_number} unlocked` : 'All batches processed'} icon={Layers} accent="navy" progress={activeBatch ? (activeBatch.processed / Math.max(1, activeBatch.total)) * 100 : 100} />
             <KpiCard label="Daily Lead Usage" value={`${workspace.dailyUsed}/${workspace.dailyLimit}`} subtitle="Default 10 leads/day" icon={UserCheck} accent="blue" progress={(workspace.dailyUsed / Math.max(1, workspace.dailyLimit)) * 100} />

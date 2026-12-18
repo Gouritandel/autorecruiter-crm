@@ -6,7 +6,9 @@ import {
   CheckCircle2,
   Download,
   FileSpreadsheet,
+  Gift,
   LayoutDashboard,
+  Megaphone,
   PhoneCall,
   Plus,
   Search,
@@ -41,6 +43,7 @@ import {
 } from 'recharts';
 import { portalApi, type AnalyticsResponse } from '../../services/dataProvider';
 import type {
+  Announcement,
   AuditLog,
   CandidateLead,
   ClientCompany,
@@ -54,6 +57,7 @@ import type {
   UserProfile,
   UserRole,
 } from '../../types/portal';
+import { CLASSIFICATION_LABELS } from '../../types/portal';
 import { DashboardShell, type NavItem } from '../layout/DashboardShell';
 import { KpiCard } from '../common/KpiCard';
 import { StatusBadge } from '../common/StatusBadge';
@@ -112,6 +116,13 @@ export function AdminDashboard() {
     cross_team_converting_percent: '70',
   });
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [annForm, setAnnForm] = useState({
+    title: '',
+    message: '',
+    audience: 'all' as 'all' | 'team_lead' | 'recruiter' | 'team',
+    team_id: '',
+  });
   const [notifications, setNotifications] = useState<PortalNotification[]>([]);
   const [security, setSecurity] = useState<SecurityOverview | null>(null);
   const [secFilter, setSecFilter] = useState<'all' | 'suspicious'>('suspicious');
@@ -174,7 +185,7 @@ export function AdminDashboard() {
   };
 
   const loadAll = useCallback(async () => {
-    const [an, tm, us, cl, jb, ld, tg, er, au, nt, st, sec] = await Promise.all([
+    const [an, tm, us, cl, jb, ld, tg, er, au, nt, st, sec, ann] = await Promise.all([
       portalApi.getAnalytics(period, teamFilter),
       portalApi.getTeams(),
       portalApi.getUsers(),
@@ -187,6 +198,7 @@ export function AdminDashboard() {
       portalApi.getNotifications(),
       portalApi.getSettings(),
       portalApi.getSecurityOverview().catch(() => null),
+      portalApi.getAnnouncements().catch(() => [] as Announcement[]),
     ]);
     setAnalytics(an);
     setTeams(tm);
@@ -200,6 +212,7 @@ export function AdminDashboard() {
     setNotifications(nt);
     setSettings(st);
     setSecurity(sec);
+    setAnnouncements(ann);
     setSettingsForm({
       batch_size: String(st.batch_size ?? 5),
       daily_lead_limit: String(st.daily_lead_limit ?? 10),
@@ -219,10 +232,19 @@ export function AdminDashboard() {
     loadAll();
   }, [loadAll]);
 
+  const referralLeads = leads.filter(
+    (l) => l.slot === 'slot3_referral' || l.lead_kind === 'self_referral' || Boolean(l.referred_by)
+  );
+  const referralEarnings = new Map(
+    earnings.items.filter((e) => e.incentive_type === 'self_referral').map((e) => [e.lead_id, e])
+  );
+
   const navItems: NavItem[] = [
     { id: 'overview', label: 'Executive Overview', icon: LayoutDashboard },
     { id: 'users', label: 'Users & Teams', icon: Users, badge: users.length },
     { id: 'clients', label: 'Clients & Openings', icon: Building2, badge: jobs.filter((j) => j.status === 'open').length },
+    { id: 'referrals', label: 'Referrals', icon: Gift, badge: referralLeads.length },
+    { id: 'announcements', label: 'Announcements', icon: Megaphone, badge: announcements.filter((a) => a.is_active).length },
     { id: 'earnings', label: 'Wallets & 60d Incentives', icon: Wallet, badge: earnings.items.length },
     { id: 'settings', label: 'Portal & Incentive Rules', icon: Settings },
     { id: 'targets', label: 'Targets & Quotas', icon: Target },
@@ -363,6 +385,56 @@ export function AdminDashboard() {
     });
     showToast('Portal settings and incentive rules updated.');
     await loadAll();
+  };
+
+  const handleReferralDecision = async (leadId: string, decision: 'approve' | 'reject') => {
+    try {
+      await portalApi.decideReferral(leadId, decision);
+      showToast(
+        decision === 'approve'
+          ? 'Referral approved — incentive is now eligible on conversion.'
+          : 'Referral rejected.'
+      );
+      await loadAll();
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handlePostAnnouncement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await portalApi.createAnnouncement({
+        title: annForm.title,
+        message: annForm.message,
+        audience: annForm.audience,
+        team_id: annForm.audience === 'team' ? annForm.team_id || null : null,
+      });
+      setAnnForm({ title: '', message: '', audience: 'all', team_id: '' });
+      showToast('Announcement posted. It will appear as a pop-up for the selected audience.');
+      await loadAll();
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleToggleAnnouncement = async (id: string, isActive: boolean) => {
+    try {
+      await portalApi.setAnnouncementActive(id, isActive);
+      await loadAll();
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleDeleteAnnouncement = async (id: string) => {
+    try {
+      await portalApi.deleteAnnouncement(id);
+      showToast('Announcement deleted.');
+      await loadAll();
+    } catch (err) {
+      showToast((err as Error).message);
+    }
   };
 
   const handleExportExcel = async () => {
@@ -1251,6 +1323,289 @@ export function AdminDashboard() {
                 </tbody>
               </table>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: REFERRALS */}
+      {activeTab === 'referrals' && (
+        <div className="space-y-6">
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-bold text-[#0a192f]">Referral Pipeline</h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  All candidates submitted via personal referrals, who referred them, and their incentive status.
+                </p>
+              </div>
+              <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">
+                {referralLeads.length} referrals
+              </span>
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-500 uppercase">
+                  <tr>
+                    <th className="px-3 py-3">Candidate</th>
+                    <th className="px-3 py-3">Referred By</th>
+                    <th className="px-3 py-3">Team / Client / Role</th>
+                    <th className="px-3 py-3">Profile</th>
+                    <th className="px-3 py-3">Status</th>
+                    <th className="px-3 py-3">Approval</th>
+                    <th className="px-3 py-3">Incentive</th>
+                    <th className="px-3 py-3">Submitted</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {referralLeads.map((l) => {
+                    const earning = referralEarnings.get(l.id);
+                    return (
+                      <tr
+                        key={l.id}
+                        onClick={() => setSelectedLeadId(l.id)}
+                        className="cursor-pointer hover:bg-blue-50/40"
+                      >
+                        <td className="px-3 py-2.5">
+                          <p className="font-semibold text-[#0a192f]">{l.full_name}</p>
+                          <p className="text-[11px] text-slate-500">
+                            {l.phone} • {l.city}
+                          </p>
+                        </td>
+                        <td className="px-3 py-2.5 font-medium text-slate-700">
+                          {l.referred_by_name || l.assigned_to_name || '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-slate-600">
+                          <p>{l.team_name || '—'}</p>
+                          <p className="text-[11px] text-slate-400">
+                            {l.client_name || '—'}
+                            {l.job_title ? ` • ${l.job_title}` : ''}
+                          </p>
+                        </td>
+                        <td className="px-3 py-2.5 text-slate-600">
+                          <p>{l.education || '—'}</p>
+                          <p className="text-[11px] text-slate-400">
+                            {[l.occupation, l.job_preference, l.preferred_language].filter(Boolean).join(' • ') || '—'}
+                          </p>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="flex flex-col items-start gap-1">
+                            <StatusBadge status={l.status} />
+                            <span className="text-[10px] font-semibold text-slate-500">
+                              {CLASSIFICATION_LABELS[l.classification]}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex flex-col items-start gap-1.5">
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                (l.referral_status || 'pending') === 'approved'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : (l.referral_status || 'pending') === 'rejected'
+                                    ? 'bg-rose-50 text-rose-700'
+                                    : 'bg-amber-50 text-amber-700'
+                              }`}
+                            >
+                              {(l.referral_status || 'pending') === 'approved'
+                                ? 'Approved'
+                                : (l.referral_status || 'pending') === 'rejected'
+                                  ? 'Rejected'
+                                  : 'Pending'}
+                            </span>
+                            {(l.referral_status || 'pending') === 'pending' && (
+                              <div className="flex gap-1.5">
+                                <button
+                                  onClick={() => handleReferralDecision(l.id, 'approve')}
+                                  className="rounded-md bg-emerald-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-emerald-700"
+                                >
+                                  Approve
+                                </button>
+                                <button
+                                  onClick={() => handleReferralDecision(l.id, 'reject')}
+                                  className="rounded-md border border-rose-200 bg-white px-2.5 py-1 text-[10px] font-semibold text-rose-700 hover:bg-rose-50"
+                                >
+                                  Reject
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          {earning ? (
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                earning.status === 'paid'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : earning.status === 'approved'
+                                    ? 'bg-blue-50 text-blue-700'
+                                    : 'bg-amber-50 text-amber-700'
+                              }`}
+                            >
+                              ₹{earning.amount} • {String(earning.status).replace('_', ' ')}
+                            </span>
+                          ) : (
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                              On conversion
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap text-slate-500">
+                          {l.created_at ? formatRelativeTime(l.created_at) : '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {referralLeads.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="p-8 text-center text-slate-500">
+                        No referrals submitted yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: ANNOUNCEMENTS */}
+      {activeTab === 'announcements' && (
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+          <form onSubmit={handlePostAnnouncement} className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-5">
+            <div className="flex items-center gap-2">
+              <Megaphone className="h-4 w-4 text-amber-600" />
+              <div>
+                <h3 className="font-display text-sm font-bold text-[#0a192f]">Post Announcement</h3>
+                <p className="text-[11px] text-slate-500">Shows as a pop-up banner at the top of the selected audience's dashboard.</p>
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Title *</label>
+              <input
+                required
+                value={annForm.title}
+                onChange={(e) => setAnnForm({ ...annForm, title: e.target.value })}
+                placeholder="e.g. Holiday schedule this week"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Message *</label>
+              <textarea
+                required
+                rows={4}
+                value={annForm.message}
+                onChange={(e) => setAnnForm({ ...annForm, message: e.target.value })}
+                placeholder="Write the announcement shown to your audience..."
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">Visible To</label>
+                <select
+                  value={annForm.audience}
+                  onChange={(e) => setAnnForm({ ...annForm, audience: e.target.value as typeof annForm.audience })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                >
+                  <option value="all">Everyone</option>
+                  <option value="team_lead">Team Leads only</option>
+                  <option value="recruiter">Recruiters only</option>
+                  <option value="team">Specific Team</option>
+                </select>
+              </div>
+              {annForm.audience === 'team' && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">Team</label>
+                  <select
+                    required
+                    value={annForm.team_id}
+                    onChange={(e) => setAnnForm({ ...annForm, team_id: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  >
+                    <option value="">— Select Team —</option>
+                    {teams.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+            <button
+              type="submit"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#0a192f] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#112240]"
+            >
+              <Megaphone className="h-4 w-4" /> Post Announcement
+            </button>
+          </form>
+
+          <div className="space-y-3 xl:col-span-7">
+            <h3 className="font-display text-sm font-bold text-[#0a192f]">
+              All Announcements ({announcements.length})
+            </h3>
+            {announcements.map((a) => (
+              <div
+                key={a.id}
+                className={`rounded-xl border p-4 text-xs shadow-xs ${
+                  a.is_active ? 'border-amber-200 bg-amber-50/50' : 'border-slate-200 bg-slate-50 opacity-70'
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-bold text-[#0a192f]">{a.title}</p>
+                      <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-slate-600 ring-1 ring-slate-200">
+                        {a.audience === 'all'
+                          ? 'Everyone'
+                          : a.audience === 'team_lead'
+                            ? 'Team Leads'
+                            : a.audience === 'recruiter'
+                              ? 'Recruiters'
+                              : `Team: ${a.team_name || '—'}`}
+                      </span>
+                      {!a.is_active && (
+                        <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">Inactive</span>
+                      )}
+                    </div>
+                    <p className="mt-1.5 leading-relaxed text-slate-600">{a.message}</p>
+                    <p className="mt-1.5 text-[11px] text-slate-400">
+                      Posted by {a.created_by_name}
+                      {a.created_by_role ? ` (${a.created_by_role.replace('_', ' ')})` : ''} •{' '}
+                      {formatRelativeTime(a.created_at)}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 gap-2">
+                    <button
+                      onClick={() => handleToggleAnnouncement(a.id, !a.is_active)}
+                      className={`rounded-lg px-3 py-1.5 text-[11px] font-semibold ${
+                        a.is_active
+                          ? 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                          : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                      }`}
+                    >
+                      {a.is_active ? 'Deactivate' : 'Activate'}
+                    </button>
+                    <button
+                      onClick={() => handleDeleteAnnouncement(a.id)}
+                      className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+            {announcements.length === 0 && (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500">
+                No announcements yet. Post one to broadcast a message to your teams.
+              </div>
+            )}
           </div>
         </div>
       )}

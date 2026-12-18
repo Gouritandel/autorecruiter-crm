@@ -112,3 +112,37 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #818cf8;
 }
+
+/* Neuro Transformers experience layer */
+.nt-shell { background: radial-gradient(ellipse at 90% 0%,#ede9fe 0,transparent 38%),#f5f6fb; }
+.nt-shell main { width: 100%; }
+.nt-welcome,.nt-mission { position:relative; overflow:hidden; display:flex; align-items:center; justify-content:space-between; gap:24px; flex-wrap:wrap; padding:26px 30px; border-radius:22px; color:white; background:radial-gradient(circle at 85% 0%,#7357d8 0,transparent 48%),linear-gradient(120deg,#101c3b,#302269); box-shadow:0 12px 30px #25204a20; }
+.nt-welcome h2,.nt-mission h2 {font-size:clamp(20px,2.4vw,32px);font-weight:800;letter-spacing:-.04em;margin:5px 0;}
+.nt-welcome p,.nt-mission p {color:#e0e7ff;font-size:13px;}
+.nt-welcome .nt-eyebrow,.nt-mission .nt-eyebrow {font-size:10px;letter-spacing:.18em;font-weight:800;color:#c4b5fd;}
+.nt-welcome-actions {display:flex;flex-direction:column;gap:10px;align-items:flex-start;font-size:12px;}
+.nt-welcome-actions button {border:1px solid #ffffff55;border-radius:10px;padding:8px 12px;background:#ffffff12;}
+.nt-welcome-actions button:hover {background:#ffffff30;}
+.nt-search-trigger {display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid #e2e8f0;border-radius:10px;color:#475569;font-size:12px;background:white;}
+.nt-search-trigger kbd {font-size:10px;background:#f1f5f9;padding:2px 5px;border-radius:4px;}
+.nt-command-backdrop {position:fixed;inset:0;z-index:100;background:#0f172a80;backdrop-filter:blur(5px);display:flex;justify-content:center;align-items:flex-start;padding:12vh 16px 0;}
+.nt-command {width:min(100%,520px);background:white;border-radius:18px;box-shadow:0 24px 80px #0004;animation:scale-in .2s ease;}
+.nt-command-item {display:flex;align-items:center;gap:12px;width:100%;padding:12px;border-radius:10px;text-align:left;font-size:14px;color:#334155;}
+.nt-command-item:hover,.nt-command-item:focus-visible {background:#eef2ff;color:#4338ca;}
+.nt-compact main .p-5 {padding:12px;}.nt-compact main .p-4 {padding:10px;}
+.nt-shell main button:not(:disabled) {transition:transform .18s,box-shadow .18s,background-color .18s;}
+.nt-shell main button:not(:disabled):active {transform:scale(.98);}
+.nt-shell main .bg-white.rounded-xl,.nt-shell main .rounded-xl.bg-white {box-shadow:0 4px 16px #242b5010;}
+.nt-shell table tbody tr:hover {background:#f5f3ff;}
+.nt-mission {background:linear-gradient(120deg,#18254a,#5141a5);}
+.nt-steps {display:flex;gap:8px;flex-wrap:wrap;margin-top:18px;}
+.nt-steps span {display:grid;place-items:center;width:34px;height:34px;border:1px solid #ffffff50;border-radius:11px;color:white;font-weight:700;font-size:13px;transition:background .3s;}
+.nt-steps .done {background:#a7f3d0;color:#064e3b;border-color:#a7f3d0;}
+.nt-ring {width:108px;height:108px;border-radius:50%;display:grid;place-items:center;flex-shrink:0;}
+.nt-ring>div {width:88px;height:88px;border-radius:50%;background:#352c70;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:25px;font-weight:800;}
+.nt-ring small {font-size:10px;font-weight:500;color:#ddd6fe;}
+.nt-celebrate {position:relative;overflow:hidden;background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;padding:16px;border-radius:14px;font-weight:700;}
+.nt-celebrate button {float:right;}.nt-celebrate i {position:absolute;top:-10px;width:7px;height:12px;pointer-events:none;animation:nt-confetti 1.5s ease-in both;}
+@keyframes nt-confetti {to {transform:translateY(110px) rotate(540deg);opacity:0;}}
+@media(max-width:640px){.nt-welcome,.nt-mission{padding:20px;border-radius:16px;}.nt-ring{width:86px;height:86px;}.nt-ring>div{width:70px;height:70px;font-size:20px;}}
+@media(prefers-reduced-motion:reduce){.nt-shell *, .nt-shell *::before,.nt-shell *::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important;}}
