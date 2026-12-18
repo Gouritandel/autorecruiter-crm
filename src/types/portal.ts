@@ -19,7 +19,7 @@ export type LeadStatus = (typeof LEAD_STATUSES)[number];
 export type LeadSlot = 'unclassified' | 'slot1_yes' | 'slot2_reason' | 'slot3_referral';
 export type LeadClassification = 'unclassified' | 'interested' | 'pending' | 'rejected';
 export type LeadKind = 'team' | 'shared_pool' | 'self_referral' | 'cross_team';
-export type IncentiveType = 'regular' | 'shared_pool' | 'self_referral' | 'cross_team_origin' | 'cross_team_converting';
+export type IncentiveType = 'regular' | 'shared_pool' | 'self_referral' | 'cross_team_origin' | 'cross_team_converting' | 'login_bonus';
 export type IncentiveStatus = 'pending' | 'eligible' | 'approved' | 'paid';
 
 export const SLOT_LABELS: Record<LeadSlot, string> = {
@@ -368,7 +368,10 @@ export interface FreelancerWorkspace {
     sharedPool: number;
     selfReferral: number;
     crossTeamTotal: number;
+    loginBonus?: number;
+    loginBonusDays?: number;
   };
+  loginBonus?: LoginBonusStatus | null;
   batches: LeadBatchSummary[];
   pendingRequest: LeadRequest | null;
 }
@@ -411,12 +414,30 @@ export interface LeadTransfer {
   updated_at: string;
 }
 
+export interface LoginBonusStatus {
+  enabled: boolean;
+  amount: number;
+  maxDays: number;
+  todayCredited: boolean;
+  currentDay: number;
+  streakComplete: boolean;
+  earnedCount: number;
+  totalEarned: number;
+  pending: number;
+  eligible: number;
+  approved: number;
+  paid: number;
+  retentionDays: number;
+}
+
 export interface EarningsInsights {
   amounts: {
     regular: number;
     sharedPool: number;
     selfReferral: number;
     crossTeamConverting: number;
+    loginBonus?: number;
+    loginBonusDays?: number;
     retentionDays: number;
     incentivesEnabled: boolean;
   };

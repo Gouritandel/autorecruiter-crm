@@ -174,6 +174,85 @@ function incentivesEnabled(): boolean {
   return getSetting('incentives_enabled', '1') !== '0';
 }
 
+function loginBonusAmount(): number {
+  return Math.max(0, Math.round(numericSetting('login_bonus_amount', 500)));
+}
+
+function loginBonusDays(): number {
+  return Math.max(1, Math.round(numericSetting('login_bonus_days', 8)));
+}
+
+function dateStringDaysAgo(days: number): string {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() - days);
+  return d.toISOString().slice(0, 10);
+}
+
+function loginBonusStatus(recruiterId: string) {
+  const maxDays = loginBonusDays();
+  const amount = loginBonusAmount();
+  const today = dateStringDaysAgo(0);
+  const credits = db
+    .prepare('SELECT login_date, day_number, amount, status FROM login_bonus_credits WHERE recruiter_id = ? ORDER BY login_date DESC')
+    .all(recruiterId) as Array<{ login_date: string; day_number: number; amount: number; status: string }>;
+  const todayRow = credits.find((c) => c.login_date === today);
+  const last = credits[0];
+  const yesterday = dateStringDaysAgo(1);
+  let nextDay = 1;
+  if (last && last.login_date === yesterday) nextDay = last.day_number + 1;
+  else if (last && last.login_date === today) nextDay = last.day_number;
+  const streakComplete = !todayRow && nextDay > maxDays;
+  const currentDay = todayRow ? todayRow.day_number : Math.min(nextDay, maxDays);
+  const earned = credits.reduce((s, c) => s + Number(c.amount || 0), 0);
+  const pending = credits.filter((c) => c.status === 'pending').reduce((s, c) => s + Number(c.amount || 0), 0);
+  const eligible = credits.filter((c) => c.status === 'eligible').reduce((s, c) => s + Number(c.amount || 0), 0);
+  const approved = credits.filter((c) => c.status === 'approved').reduce((s, c) => s + Number(c.amount || 0), 0);
+  const paid = credits.filter((c) => c.status === 'paid').reduce((s, c) => s + Number(c.amount || 0), 0);
+  return {
+    enabled: amount > 0,
+    amount,
+    maxDays,
+    todayCredited: Boolean(todayRow),
+    currentDay,
+    streakComplete,
+    earnedCount: credits.length,
+    totalEarned: earned,
+    pending,
+    eligible,
+    approved,
+    paid,
+    retentionDays: retentionDays(),
+  };
+}
+
+function creditDailyLoginBonus(user: { id: string; role: string; full_name: string; email?: string }) {
+  if (user.role !== 'recruiter' || loginBonusAmount() <= 0) return null;
+  const today = dateStringDaysAgo(0);
+  const existing = db
+    .prepare('SELECT id, day_number, amount FROM login_bonus_credits WHERE recruiter_id = ? AND login_date = ?')
+    .get(user.id, today) as { id: string; day_number: number; amount: number } | undefined;
+  if (existing) return loginBonusStatus(user.id);
+
+  const last = db
+    .prepare('SELECT login_date, day_number FROM login_bonus_credits WHERE recruiter_id = ? ORDER BY login_date DESC LIMIT 1')
+    .get(user.id) as { login_date: string; day_number: number } | undefined;
+  const yesterday = dateStringDaysAgo(1);
+  let day = 1;
+  if (last && last.login_date === yesterday) day = last.day_number + 1;
+
+  if (day > loginBonusDays()) return loginBonusStatus(user.id);
+
+  const id = crypto.randomUUID();
+  db.prepare(`
+    INSERT INTO login_bonus_credits (id, recruiter_id, login_date, day_number, amount)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(id, user.id, today, day, loginBonusAmount());
+
+  writeAuditLog(user, 'LOGIN_BONUS_CREDITED', 'login_bonus', id, { day_number: day, amount: loginBonusAmount() });
+  notifyUser(user.id, 'Daily Login Bonus', `₹${loginBonusAmount().toLocaleString('en-IN')} credited for Day ${day} of ${loginBonusDays()}. Withdrawable after ${retentionDays()} days.`, null);
+  return loginBonusStatus(user.id);
+}
+
 function isLeadProcessed(row: Record<string, unknown>): boolean {
   const classification = String(row.classification || 'unclassified');
   const status = String(row.status || 'New Lead');
@@ -342,6 +421,12 @@ function runAutomation(): void {
       WHERE status = 'pending'
         AND datetime(candidate_joined_at, '+' || vesting_days_required || ' days') <= datetime('now')
     `).run();
+    db.prepare(`
+      UPDATE login_bonus_credits
+      SET status = 'eligible', updated_at = datetime('now')
+      WHERE status = 'pending'
+        AND datetime(created_at, '+' || ? || ' days') <= datetime('now')
+    `).run(String(retentionDays()));
   }
 }
 
@@ -529,7 +614,9 @@ app.post('/api/auth/login', (req, res) => {
     detail: { email: user.email, team_id: user.team_id },
   });
 
-  res.json({ user, token, expiresAt, mode: 'local-sqlite' });
+  const loginBonus = creditDailyLoginBonus(user);
+
+  res.json({ user, token, expiresAt, mode: 'local-sqlite', loginBonus });
 });
 
 app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -1376,6 +1463,7 @@ app.post('/api/leads/referral', requireAuth, (req: AuthenticatedRequest, res) =>
 app.get('/api/freelancer/workspace', requireAuth, requireRole('recruiter'), (req: AuthenticatedRequest, res) => {
   runAutomation();
   const u = req.user!;
+  creditDailyLoginBonus(u);
   const leads = db
     .prepare(`${LEAD_SELECT_SQL} WHERE cl.assigned_to = ? AND COALESCE(cl.lead_kind, 'team') != 'shared_pool' ORDER BY cl.batch_number ASC, COALESCE(cl.assigned_at, cl.created_at) ASC`)
     .all(u.id) as Array<Record<string, unknown>>;
@@ -1408,7 +1496,10 @@ app.get('/api/freelancer/workspace', requireAuth, requireRole('recruiter'), (req
       sharedPool: Math.round(numericSetting('shared_pool_incentive', 700)),
       selfReferral: Math.round(numericSetting('self_referral_incentive', 1000)),
       crossTeamTotal: Math.round(numericSetting('cross_team_referral_total', 1000)),
+      loginBonus: loginBonusAmount(),
+      loginBonusDays: loginBonusDays(),
     },
+    loginBonus: loginBonusStatus(u.id),
     batches: Array.from(batchMap.values()).sort((a, b) => a.batch_number - b.batch_number),
     pendingRequest: pendingRequest || null,
   });
@@ -2792,6 +2883,69 @@ app.get('/api/earnings', requireAuth, (req: AuthenticatedRequest, res) => {
     };
   });
 
+  const bonusConds: string[] = [];
+  const bonusParams: string[] = [];
+  if (u.role === 'recruiter') {
+    bonusConds.push('lbc.recruiter_id = ?');
+    bonusParams.push(u.id);
+  } else if (u.role === 'team_lead') {
+    const ownedTeams = getLeadTeamIdsForLead(u.id);
+    if (ownedTeams.length === 0) {
+      bonusConds.push('1 = 0');
+    } else {
+      bonusConds.push(`p2.team_id IN (${ownedTeams.map(() => '?').join(',')})`);
+      bonusParams.push(...ownedTeams);
+    }
+  }
+  const bonusRows = db
+    .prepare(`
+      SELECT lbc.*, p2.full_name as recruiter_name
+      FROM login_bonus_credits lbc
+      JOIN profiles p2 ON p2.id = lbc.recruiter_id
+      ${bonusConds.length ? `WHERE ${bonusConds.join(' AND ')}` : ''}
+      ORDER BY lbc.created_at DESC
+    `)
+    .all(...bonusParams) as Array<Record<string, unknown>>;
+
+  for (const r of bonusRows) {
+    const createdAt = String(r.created_at);
+    const daysWorked = daysBetween(createdAt);
+    const vestingReq = retentionDays();
+    const tenureCompleted = daysWorked >= vestingReq;
+    const storedStatus = String(r.status || 'pending');
+    const status = storedStatus === 'paid' || storedStatus === 'approved'
+      ? storedStatus
+      : tenureCompleted
+        ? 'eligible'
+        : 'pending';
+    items.push({
+      id: `lb_${String(r.id)}`,
+      recruiter_id: String(r.recruiter_id),
+      recruiter_name: String(r.recruiter_name),
+      recruiter_notice_days: 0,
+      recruiter_notice_elapsed_days: 0,
+      lead_id: '',
+      lead_name: `Daily Login Bonus — Day ${Number(r.day_number)}`,
+      client_id: null,
+      client_name: 'Internal',
+      job_opening_id: null,
+      job_title: 'Login Reward',
+      incentive_type: 'login_bonus',
+      conversion_type: 'normal',
+      amount: Number(r.amount),
+      candidate_joined_at: createdAt,
+      vesting_days_required: vestingReq,
+      candidate_days_worked: daysWorked,
+      recruiter_notice_completed: true,
+      candidate_tenure_completed: tenureCompleted,
+      status: status as 'pending' | 'eligible' | 'approved' | 'paid',
+      approved_at: r.approved_at ? String(r.approved_at) : null,
+      paid_at: r.paid_at ? String(r.paid_at) : null,
+      notes: String(r.notes || ''),
+      created_at: createdAt,
+    });
+  }
+
   const pendingVestingTotal = items.filter((i) => i.status === 'pending').reduce((s, i) => s + i.amount, 0);
   const eligibleTotal = items.filter((i) => i.status === 'eligible').reduce((s, i) => s + i.amount, 0);
   const approvedTotal = items.filter((i) => i.status === 'approved').reduce((s, i) => s + i.amount, 0);
@@ -2802,6 +2956,46 @@ app.get('/api/earnings', requireAuth, (req: AuthenticatedRequest, res) => {
 
 app.patch('/api/earnings/:id/verify', requireAuth, requireRole('admin'), (req: AuthenticatedRequest, res) => {
   const id = String(req.params.id);
+
+  if (id.startsWith('lb_')) {
+    const bonusId = id.slice(3);
+    const bonus = db.prepare('SELECT * FROM login_bonus_credits WHERE id = ?').get(bonusId) as Record<string, unknown> | undefined;
+    if (!bonus) {
+      res.status(404).json({ error: 'Earning record not found' });
+      return;
+    }
+    const body = req.body || {};
+    const validStatuses = new Set(['pending', 'eligible', 'approved', 'paid']);
+    const requestedStatus = body.status ? String(body.status) : null;
+    if (requestedStatus && !validStatuses.has(requestedStatus)) {
+      res.status(400).json({ error: 'Invalid incentive status' });
+      return;
+    }
+    const tenureDone = daysBetween(String(bonus.created_at)) >= retentionDays();
+    let nextStatus = requestedStatus || (tenureDone ? 'eligible' : 'pending');
+    if ((nextStatus === 'approved' || nextStatus === 'paid') && !tenureDone) {
+      res.status(400).json({ error: 'Retention period of ' + retentionDays() + ' days has not elapsed yet' });
+      return;
+    }
+    if (nextStatus === 'pending' && tenureDone) nextStatus = 'eligible';
+    const approvedAt = nextStatus === 'approved' ? new Date().toISOString() : bonus.approved_at ? String(bonus.approved_at) : null;
+    const paidAt = nextStatus === 'paid' ? new Date().toISOString() : bonus.paid_at ? String(bonus.paid_at) : null;
+    db.prepare(`
+      UPDATE login_bonus_credits
+      SET status = ?,
+          approved_by = CASE WHEN ? = 'approved' THEN ? ELSE approved_by END,
+          approved_at = COALESCE(?, approved_at),
+          paid_at = ?,
+          notes = COALESCE(?, notes),
+          updated_at = datetime('now')
+      WHERE id = ?
+    `).run(nextStatus, nextStatus, req.user!.id, approvedAt, paidAt, body.notes ?? null, bonusId);
+    writeAuditLog(req.user!, 'INCENTIVE_STATUS_UPDATED', 'login_bonus', bonusId, { status: nextStatus });
+    notifyUser(String(bonus.recruiter_id), 'Payment Update', `Daily login bonus ₹${Number(bonus.amount)} is now ${nextStatus.replace('_', ' ')}.`, null);
+    res.json({ ok: true });
+    return;
+  }
+
   const existing = db.prepare('SELECT * FROM recruiter_earnings WHERE id = ?').get(id) as Record<string, unknown> | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Earning record not found' });
@@ -2861,6 +3055,22 @@ app.get('/api/earnings/insights', requireAuth, requireRole('recruiter'), (req: A
       `).all(teamId) as Array<Record<string, unknown>>)
     : [];
 
+  const bonusAmountRows = teamId
+    ? (db.prepare(`
+        SELECT lbc.recruiter_id, 'login_bonus' as incentive_type, lbc.status, SUM(lbc.amount) as amt, COUNT(*) as cnt
+        FROM login_bonus_credits lbc
+        JOIN profiles p ON p.id = lbc.recruiter_id
+        WHERE p.team_id = ? AND p.role = 'recruiter'
+        GROUP BY lbc.recruiter_id, lbc.status
+      `).all(teamId) as Array<Record<string, unknown>>)
+    : (db.prepare(`
+        SELECT lbc.recruiter_id, 'login_bonus' as incentive_type, lbc.status, SUM(lbc.amount) as amt, COUNT(*) as cnt
+        FROM login_bonus_credits lbc
+        WHERE lbc.recruiter_id = ?
+        GROUP BY lbc.recruiter_id, lbc.status
+      `).all(u.id) as Array<Record<string, unknown>>);
+  amountRows.push(...bonusAmountRows);
+
   const conversionRows = teamId
     ? (db.prepare(`
         SELECT e.recruiter_id, COUNT(DISTINCT e.lead_id) as conv
@@ -2918,6 +3128,8 @@ app.get('/api/earnings/insights', requireAuth, requireRole('recruiter'), (req: A
       sharedPool: Math.round(numericSetting('shared_pool_incentive', 700)),
       selfReferral: Math.round(numericSetting('self_referral_incentive', 1000)),
       crossTeamConverting: total - Math.round((total * originPct) / 100),
+      loginBonus: loginBonusAmount(),
+      loginBonusDays: loginBonusDays(),
       retentionDays: retentionDays(),
       incentivesEnabled: incentivesEnabled(),
     },

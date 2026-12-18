@@ -275,6 +275,22 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_security_events_type ON security_events(event_type, created_at);
   CREATE INDEX IF NOT EXISTS idx_security_events_actor ON security_events(actor_id, created_at);
 
+  CREATE TABLE IF NOT EXISTS login_bonus_credits (
+    id TEXT PRIMARY KEY,
+    recruiter_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    login_date TEXT NOT NULL,
+    day_number INTEGER NOT NULL,
+    amount INTEGER NOT NULL CHECK (amount >= 0),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'eligible', 'approved', 'paid')),
+    approved_by TEXT NULL REFERENCES profiles(id) ON DELETE SET NULL,
+    approved_at TEXT NULL,
+    paid_at TEXT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(recruiter_id, login_date)
+  );
+
   CREATE TABLE IF NOT EXISTS lead_transfers (
     id TEXT PRIMARY KEY,
     lead_id TEXT NOT NULL REFERENCES candidate_leads(id) ON DELETE CASCADE,
@@ -351,6 +367,8 @@ const DEFAULT_SETTINGS: Record<string, string> = {
   cross_team_origin_percent: '30',
   cross_team_converting_percent: '70',
   pending_pool_days: '2',
+  login_bonus_amount: '500',
+  login_bonus_days: '8',
 };
 
 const settingStmt = db.prepare('INSERT OR IGNORE INTO portal_settings (key, value) VALUES (?, ?)');

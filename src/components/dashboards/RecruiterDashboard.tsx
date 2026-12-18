@@ -16,6 +16,7 @@ import {
   Wallet,
   Eye,
   EyeOff,
+  Flame,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { portalApi } from '../../services/dataProvider';
@@ -59,6 +60,8 @@ function incentiveLabel(type: IncentiveType): string {
       return 'Cross-Team Origin';
     case 'cross_team_converting':
       return 'Cross-Team Convert';
+    case 'login_bonus':
+      return 'Daily Login';
     default:
       return 'Regular Lead';
   }
@@ -78,7 +81,7 @@ export function RecruiterDashboard() {
   }>({ items: [], summary: { pendingVestingTotal: 0, pendingTotal: 0, eligibleTotal: 0, approvedTotal: 0, paidTotal: 0 } });
   const [transfers, setTransfers] = useState<LeadTransfer[]>([]);
   const [insights, setInsights] = useState<EarningsInsights | null>(null);
-  const [calcCounts, setCalcCounts] = useState({ regular: 4, sharedPool: 2, selfReferral: 1, crossTeam: 1 });
+  const [calcCounts, setCalcCounts] = useState({ regular: 4, sharedPool: 2, selfReferral: 1, crossTeam: 1, loginDays: 8 });
   const [transferTeams, setTransferTeams] = useState<
     Array<{ id: string; name: string; region: string; client_name: string; job_title: string }>
   >([]);
@@ -303,6 +306,7 @@ export function RecruiterDashboard() {
   );
   const poolCities = useMemo(() => Array.from(new Set(sharedPool.map((l) => l.city).filter(Boolean))).sort(), [sharedPool]);
   const poolRegions = useMemo(() => Array.from(new Set(sharedPool.map((l) => l.region).filter(Boolean))).sort(), [sharedPool]);
+  const myReferrals = useMemo(() => leads.filter((l) => l.lead_kind === 'self_referral' || l.slot === 'slot3_referral'), [leads]);
 
   const navItems: NavItem[] = [
     { id: 'batch', label: 'My 5-Lead Batches', icon: LayoutDashboard, badge: activeBatch ? `${activeBatch.processed}/${activeBatch.total}` : undefined },
@@ -737,6 +741,45 @@ export function RecruiterDashboard() {
 
       {activeTab === 'referrals' && (
         <div className="space-y-6">
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-bold text-[#0a192f]">My Referrals</h3>
+                <p className="mt-1 text-xs text-slate-500">Candidates you referred. Each conversion earns ₹{incentiveAmounts?.selfReferral ?? 1000} after the {workspace?.retentionDays ?? 60}-day retention period.</p>
+              </div>
+              <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">{myReferrals.length} referred</span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+            {myReferrals.map((lead) => (
+              <div key={lead.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="font-display text-sm font-bold text-[#0a192f]">{lead.full_name}</p>
+                    <p className="mt-0.5 text-xs text-slate-500">{renderContactChip(lead)} • {lead.city} • {lead.education || '—'}</p>
+                    <div className="mt-2 flex flex-wrap gap-1.5 text-[10px] font-semibold">
+                      <span className="rounded-full bg-blue-50 px-2 py-0.5 text-blue-700 ring-1 ring-blue-200">{lead.preferred_language}</span>
+                      <span className={`rounded-full px-2 py-0.5 ring-1 ${classificationBadgeClass(lead.classification)}`}>{CLASSIFICATION_LABELS[lead.classification]}</span>
+                      {lead.joined_company_at && <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-700 ring-1 ring-emerald-200">Joined ✓</span>}
+                    </div>
+                  </div>
+                  <StatusBadge status={lead.status} />
+                </div>
+                <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] text-slate-600 sm:grid-cols-4">
+                  <span>Occupation: {lead.occupation || '—'}</span>
+                  <span>Preference: {lead.job_preference || '—'}</span>
+                  <span>Referred: {lead.created_at ? formatRelativeTime(lead.created_at) : '—'}</span>
+                  <span>Client: {lead.client_name || '—'}</span>
+                </div>
+                {lead.last_remark && <p className="mt-2 rounded-lg bg-slate-50 p-2 text-[11px] text-slate-600">Latest: {lead.last_remark}</p>}
+              </div>
+            ))}
+            {myReferrals.length === 0 && (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500 xl:col-span-2">No referrals yet. Use "Add Personal Referral" below to submit your first candidate.</div>
+            )}
+          </div>
+
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
             <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-5">
               <h3 className="font-display text-sm font-bold text-[#0a192f]">Personal Referral</h3>
@@ -772,25 +815,83 @@ export function RecruiterDashboard() {
             <KpiCard label="Retention Rule" value={`${workspace?.retentionDays ?? 60}d`} subtitle={workspace?.incentivesEnabled === false ? 'Incentives paused by admin' : 'Configurable by admin'} icon={ShieldAlert} accent="navy" />
           </div>
 
+          {workspace?.loginBonus?.enabled && (
+            <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+              <div className="flex flex-col gap-4 p-5 lg:flex-row lg:items-center lg:justify-between">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-orange-400 to-rose-500 text-white shadow-sm">
+                    <Flame className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-display text-sm font-bold text-[#0a192f]">Daily Login Streak</h3>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      Log in every day for {workspace.loginBonus.maxDays} days to earn ₹{workspace.loginBonus.amount.toLocaleString('en-IN')} each day — withdrawable after {workspace.loginBonus.retentionDays} days.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-1">
+                    {Array.from({ length: workspace.loginBonus.maxDays }).map((_, i) => {
+                      const dayNum = i + 1;
+                      const filled = workspace.loginBonus!.todayCredited ? dayNum <= workspace.loginBonus!.currentDay : dayNum < workspace.loginBonus!.currentDay;
+                      const isToday = !workspace.loginBonus!.todayCredited && dayNum === workspace.loginBonus!.currentDay;
+                      return (
+                        <div
+                          key={dayNum}
+                          title={`Day ${dayNum}`}
+                          className={`flex h-8 w-8 items-center justify-center rounded-lg text-[11px] font-bold ${
+                            filled
+                              ? 'bg-emerald-500 text-white'
+                              : isToday
+                                ? 'bg-[#4f46e5] text-white ring-2 ring-[#4f46e5]/30'
+                                : 'bg-slate-100 text-slate-400'
+                          }`}
+                        >
+                          {dayNum}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="text-right">
+                    {workspace.loginBonus.streakComplete ? (
+                      <p className="text-sm font-bold text-emerald-700">Streak Complete 🎉</p>
+                    ) : workspace.loginBonus.todayCredited ? (
+                      <p className="text-sm font-bold text-emerald-700">Day {workspace.loginBonus.currentDay} credited today</p>
+                    ) : (
+                      <p className="text-sm font-bold text-[#0a192f]">Day {workspace.loginBonus.currentDay} ready — log in to claim</p>
+                    )}
+                    <p className="text-[11px] text-slate-500">Earned so far: ₹{workspace.loginBonus.totalEarned.toLocaleString('en-IN')}</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {(() => {
             const amt = insights?.amounts ?? {
               regular: incentiveAmounts?.regular ?? 500,
               sharedPool: incentiveAmounts?.sharedPool ?? 700,
               selfReferral: incentiveAmounts?.selfReferral ?? 1000,
               crossTeamConverting: incentiveAmounts?.crossTeamTotal ?? 700,
+              loginBonus: insights?.amounts?.loginBonus ?? incentiveAmounts?.loginBonus ?? 500,
+              loginBonusDays: insights?.amounts?.loginBonusDays ?? incentiveAmounts?.loginBonusDays ?? 8,
               retentionDays: workspace?.retentionDays ?? 60,
               incentivesEnabled: workspace?.incentivesEnabled !== false,
             };
+            const loginBonusAmt = amt.loginBonus ?? 500;
+            const loginBonusDays = amt.loginBonusDays ?? 8;
             const monthlyEstimate =
               calcCounts.regular * amt.regular +
               calcCounts.sharedPool * amt.sharedPool +
               calcCounts.selfReferral * amt.selfReferral +
-              calcCounts.crossTeam * amt.crossTeamConverting;
+              calcCounts.crossTeam * amt.crossTeamConverting +
+              calcCounts.loginDays * loginBonusAmt;
             const calcRows: Array<{ key: keyof typeof calcCounts; label: string; per: number; hint: string }> = [
               { key: 'regular', label: 'Regular leads', per: amt.regular, hint: 'Assigned batch leads' },
               { key: 'sharedPool', label: 'Shared pool claims', per: amt.sharedPool, hint: 'Claimed from pool' },
               { key: 'selfReferral', label: 'Self referrals', per: amt.selfReferral, hint: 'Your personal referrals' },
               { key: 'crossTeam', label: 'Cross-team conversions', per: amt.crossTeamConverting, hint: '70% converting share' },
+              { key: 'loginDays', label: 'Daily login bonus', per: loginBonusAmt, hint: `Login ${loginBonusDays} days in a row` },
             ];
             return (
               <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
