@@ -1137,7 +1137,6 @@ app.post('/api/users', requireAuth, requireRole('admin'), (req: AuthenticatedReq
     daily_target,
     weekly_target,
     monthly_target,
-    notice_period_days,
     notice_start_date,
   } = req.body || {};
 
@@ -1158,7 +1157,7 @@ app.post('/api/users', requireAuth, requireRole('admin'), (req: AuthenticatedReq
 
   const id = crypto.randomUUID();
   const daily = Number(daily_target ?? 10);
-  const noticeDays = Math.min(45, Math.max(30, Number(notice_period_days ?? 30)));
+  const noticeDays = 0;
   const noticeStart = notice_start_date ? String(notice_start_date) : new Date().toISOString();
 
   db.prepare(`
@@ -1214,10 +1213,7 @@ app.patch('/api/users/:id', requireAuth, requireRole('admin', 'team_lead'), (req
   const dailyTarget = body.daily_target !== undefined ? Number(body.daily_target) : Number(existing.daily_target);
   const weeklyTarget = body.weekly_target !== undefined ? Number(body.weekly_target) : dailyTarget * 5;
   const monthlyTarget = body.monthly_target !== undefined ? Number(body.monthly_target) : dailyTarget * 20;
-  const noticeDays =
-    u.role === 'admin' && body.notice_period_days !== undefined
-      ? Math.min(45, Math.max(30, Number(body.notice_period_days)))
-      : Number(existing.notice_period_days || 30);
+  const noticeDays = 0;
   const noticeStartDate =
     u.role === 'admin' && body.notice_start_date !== undefined ? String(body.notice_start_date) : String(existing.notice_start_date || existing.created_at);
   const isActive = body.is_active !== undefined ? (body.is_active ? 1 : 0) : Number(existing.is_active);

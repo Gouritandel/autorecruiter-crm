@@ -12,7 +12,6 @@ import {
   Plus,
   Search,
   Shield,
-  Target,
   TrendingUp,
   UserCheck,
   UserPlus,
@@ -49,7 +48,6 @@ import type {
   PortalNotification,
   PortalSettings,
   RecruiterEarning,
-  RecruitmentTarget,
   SecurityOverview,
   Team,
   UserProfile,
@@ -95,7 +93,6 @@ export function AdminDashboard() {
   const [clients, setClients] = useState<ClientCompany[]>([]);
   const [jobs, setJobs] = useState<JobOpening[]>([]);
   const [leads, setLeads] = useState<CandidateLead[]>([]);
-  const [targets, setTargets] = useState<RecruitmentTarget[]>([]);
   const [earnings, setEarnings] = useState<{
     items: RecruiterEarning[];
     summary: { pendingVestingTotal: number; pendingTotal: number; eligibleTotal: number; approvedTotal: number; paidTotal: number };
@@ -150,7 +147,6 @@ export function AdminDashboard() {
     team_id: '',
     languages: ['English', 'Hindi'] as string[],
     daily_target: 10,
-    notice_period_days: 30,
   });
 
   // Client Form (roles/JDs are published by Team Leads)
@@ -163,31 +159,19 @@ export function AdminDashboard() {
     city: '',
   });
 
-  // Target Form
-  const [targetForm, setTargetForm] = useState({
-    scope: 'team' as 'global' | 'team' | 'recruiter',
-    team_id: '',
-    recruiter_id: '',
-    period: 'daily' as 'daily' | 'weekly' | 'monthly',
-    calls_target: 100,
-    conversions_target: 15,
-    joined_target: 5,
-  });
-
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 3500);
   };
 
   const loadAll = useCallback(async () => {
-    const [an, tm, us, cl, jb, ld, tg, er, au, nt, st, sec] = await Promise.all([
+    const [an, tm, us, cl, jb, ld, er, au, nt, st, sec] = await Promise.all([
       portalApi.getAnalytics(period, teamFilter),
       portalApi.getTeams(),
       portalApi.getUsers(),
       portalApi.getClients(),
       portalApi.getJobs(),
       portalApi.getLeads({ teamId: teamFilter }),
-      portalApi.getTargets(),
       portalApi.getEarnings(),
       portalApi.getAuditLogs(),
       portalApi.getNotifications(),
@@ -200,7 +184,6 @@ export function AdminDashboard() {
     setClients(cl);
     setJobs(jb);
     setLeads(ld);
-    setTargets(tg);
     setEarnings(er);
     setAuditLogs(au);
     setNotifications(nt);
@@ -253,7 +236,6 @@ export function AdminDashboard() {
     { id: 'clients', label: 'Clients & Openings', icon: Building2, badge: jobs.filter((j) => j.status === 'open').length },
     { id: 'earnings', label: 'Wallets & 60d Incentives', icon: Wallet, badge: earnings.items.length },
     { id: 'settings', label: 'Portal & Incentive Rules', icon: Settings },
-    { id: 'targets', label: 'Targets & Quotas', icon: Target },
     { id: 'reports', label: 'Reports & Export', icon: FileSpreadsheet },
     { id: 'audit', label: 'Audit & Activity Log', icon: Shield },
     { id: 'security', label: 'Security & Compliance', icon: Lock, badge: security?.events.filter((e) => SUSPICIOUS_EVENT_TYPES.has(e.event_type)).length },
@@ -270,7 +252,6 @@ export function AdminDashboard() {
       team_id: teams[0]?.id || '',
       languages: ['English', 'Hindi'],
       daily_target: 10,
-      notice_period_days: 30,
     });
     setUserModalOpen(true);
   };
@@ -286,7 +267,6 @@ export function AdminDashboard() {
       team_id: u.team_id || '',
       languages: u.languages,
       daily_target: u.daily_target,
-      notice_period_days: u.notice_period_days || 30,
     });
     setUserModalOpen(true);
   };
@@ -294,17 +274,19 @@ export function AdminDashboard() {
   const handleSaveUser = async (e: React.FormEvent) => {
     e.preventDefault();
     const isAdmin = userForm.role === 'admin';
+    const isTeamLead = userForm.role === 'team_lead';
     const roleFields = isAdmin
       ? {
           team_id: null,
           languages: [] as string[],
           daily_target: 0,
+          notice_period_days: 0,
         }
       : {
           team_id: userForm.team_id || null,
           languages: userForm.languages,
-          daily_target: Number(userForm.daily_target),
-          notice_period_days: Number(userForm.notice_period_days),
+          daily_target: isTeamLead ? 0 : Number(userForm.daily_target),
+          notice_period_days: 0,
         };
 
     if (editingUser) {
@@ -372,21 +354,6 @@ export function AdminDashboard() {
     await loadAll();
   };
 
-  const handleSaveTarget = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await portalApi.saveTarget({
-      scope: targetForm.scope,
-      team_id: targetForm.scope === 'global' ? null : targetForm.team_id || teams[0]?.id || null,
-      recruiter_id: targetForm.scope === 'recruiter' ? targetForm.recruiter_id || null : null,
-      period: targetForm.period,
-      calls_target: Number(targetForm.calls_target),
-      conversions_target: Number(targetForm.conversions_target),
-      joined_target: Number(targetForm.joined_target),
-    });
-    showToast('Recruitment target updated.');
-    await loadAll();
-  };
-
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     await portalApi.updateSettings({
@@ -448,7 +415,7 @@ export function AdminDashboard() {
       activeTab={activeTab}
       onTabChange={setActiveTab}
       title="Admin Governance Console"
-      subtitle="Organization-wide recruiter oversight, targets, client openings & audit controls"
+      subtitle="Organization-wide recruiter oversight, client openings & audit controls"
       notifications={notifications}
       onRefreshNotifications={loadAll}
     >
@@ -734,7 +701,7 @@ export function AdminDashboard() {
                         )}
                       </td>
                       <td className="px-4 py-3 font-semibold">
-                        {u.role === 'admin' ? <span className="font-normal text-slate-400">—</span> : `${u.daily_target} calls`}
+                        {u.role !== 'recruiter' ? <span className="font-normal text-slate-400">—</span> : `${u.daily_target} calls`}
                       </td>
                       <td className="px-4 py-3">
                         <span
@@ -891,145 +858,6 @@ export function AdminDashboard() {
                   </div>
                 ))}
               </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 4: TARGETS */}
-      {activeTab === 'targets' && (
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-          <form onSubmit={handleSaveTarget} className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4 xl:col-span-5">
-            <h3 className="font-display text-sm font-bold text-[#0a192f]">Configure Recruitment Target</h3>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">Scope</label>
-                <select
-                  value={targetForm.scope}
-                  onChange={(e) => setTargetForm({ ...targetForm, scope: e.target.value as 'global' | 'team' | 'recruiter' })}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                >
-                  <option value="global">Organization Global</option>
-                  <option value="team">Team</option>
-                  <option value="recruiter">Individual Recruiter</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">Period</label>
-                <select
-                  value={targetForm.period}
-                  onChange={(e) => setTargetForm({ ...targetForm, period: e.target.value as 'daily' | 'weekly' | 'monthly' })}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                >
-                  <option value="daily">Daily</option>
-                  <option value="weekly">Weekly</option>
-                  <option value="monthly">Monthly</option>
-                </select>
-              </div>
-            </div>
-
-            {targetForm.scope !== 'global' && (
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">Team</label>
-                <select
-                  value={targetForm.team_id || teams[0]?.id || ''}
-                  onChange={(e) => setTargetForm({ ...targetForm, team_id: e.target.value })}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                >
-                  {teams.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {targetForm.scope === 'recruiter' && (
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">Recruiter</label>
-                <select
-                  value={targetForm.recruiter_id}
-                  onChange={(e) => setTargetForm({ ...targetForm, recruiter_id: e.target.value })}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                >
-                  <option value="">— Select Recruiter —</option>
-                  {users
-                    .filter((u) => u.role === 'recruiter')
-                    .map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.full_name} ({r.team_name})
-                      </option>
-                    ))}
-                </select>
-              </div>
-            )}
-
-            <div className="grid grid-cols-3 gap-2">
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600">Calls Target</label>
-                <input
-                  type="number"
-                  min={1}
-                  value={targetForm.calls_target}
-                  onChange={(e) => setTargetForm({ ...targetForm, calls_target: Number(e.target.value) })}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600">Conversions</label>
-                <input
-                  type="number"
-                  min={1}
-                  value={targetForm.conversions_target}
-                  onChange={(e) => setTargetForm({ ...targetForm, conversions_target: Number(e.target.value) })}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600">Joined</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={targetForm.joined_target}
-                  onChange={(e) => setTargetForm({ ...targetForm, joined_target: Number(e.target.value) })}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-              </div>
-            </div>
-
-            <button type="submit" className="w-full rounded-lg bg-[#0a192f] py-2 text-xs font-semibold text-white hover:bg-[#112240]">
-              Save Recruitment Target
-            </button>
-          </form>
-
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-7">
-            <h3 className="mb-3 font-display text-sm font-bold text-[#0a192f]">Configured Targets</h3>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
-                  <tr>
-                    <th className="pb-2">Scope</th>
-                    <th className="pb-2">Target Entity</th>
-                    <th className="pb-2">Period</th>
-                    <th className="pb-2 text-right">Calls</th>
-                    <th className="pb-2 text-right">Conversions</th>
-                    <th className="pb-2 text-right">Joined</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {targets.map((tg) => (
-                    <tr key={tg.id}>
-                      <td className="py-2.5 capitalize font-semibold text-[#0a192f]">{tg.scope}</td>
-                      <td className="py-2.5 text-slate-600">{tg.recruiter_name || tg.team_name || 'All Teams'}</td>
-                      <td className="py-2.5 capitalize">{tg.period}</td>
-                      <td className="py-2.5 text-right font-semibold">{tg.calls_target}</td>
-                      <td className="py-2.5 text-right font-semibold text-blue-700">{tg.conversions_target}</td>
-                      <td className="py-2.5 text-right font-bold text-emerald-700">{tg.joined_target}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
             </div>
           </div>
         </div>
@@ -1655,7 +1483,7 @@ export function AdminDashboard() {
 
             {userForm.role !== 'admin' && (
               <>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {userForm.role === 'recruiter' && (
                   <div>
                     <label className="mb-1 block text-xs font-semibold text-slate-700">Daily Lead Quota</label>
                     <input
@@ -1666,20 +1494,7 @@ export function AdminDashboard() {
                       className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
                     />
                   </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-slate-700">Notice / Probation Days</label>
-                    <select
-                      value={userForm.notice_period_days}
-                      onChange={(e) => setUserForm({ ...userForm, notice_period_days: Number(e.target.value) })}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                    >
-                      <option value={30}>30 Days Notice</option>
-                      <option value={45}>45 Days Notice</option>
-                      <option value={60}>60 Days Notice</option>
-                      <option value={90}>90 Days Notice</option>
-                    </select>
-                  </div>
-                </div>
+                )}
 
                 <div>
                   <label className="mb-1.5 block text-xs font-semibold text-slate-700">Spoken Languages</label>

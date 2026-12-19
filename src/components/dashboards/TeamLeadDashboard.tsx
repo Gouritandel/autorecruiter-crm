@@ -1535,7 +1535,7 @@ export function TeamLeadDashboard() {
                   <div>
                     <p className="font-bold text-[#0a192f]">{r.full_name}</p>
                     <p className="text-[11px] text-slate-500">
-                      {r.email} • {r.languages.join(', ')} • Notice: {r.notice_period_days || 30}d
+                      {r.email} • {r.languages.join(', ')}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
