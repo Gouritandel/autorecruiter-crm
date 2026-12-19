@@ -14,7 +14,7 @@ function PortalRouter() {
           <div className="flex h-12 w-12 animate-pulse items-center justify-center rounded-xl bg-[#0a192f] font-display text-lg font-extrabold text-white">
             NT
           </div>
-          <p className="text-xs font-semibold text-slate-500">Verifying AutoRecruiter CRM session...</p>
+          <p className="text-xs font-semibold text-slate-500">Verifying REQRA session...</p>
         </div>
       </div>
     );

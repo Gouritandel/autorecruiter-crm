@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { portalApi } from '../services/dataProvider';
 import type { AuthSession, UserProfile } from '../types/portal';
 
-const INACTIVITY_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes automatic session timeout
+const INACTIVITY_TIMEOUT_MS = 60 * 60 * 1000; // 1 hour automatic session timeout
 const WARNING_WINDOW_MS = 60 * 1000; // 60-second warning modal before auto-logout
 
 interface AuthContextValue {
@@ -33,7 +33,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const lastActivityRef = useRef<number>(Date.now());
 
   const logout = useCallback(async (reason?: string) => {
-    await portalApi.logout();
+    const logoutReason = reason && /timeout|inactivity/i.test(reason) ? 'timeout' : 'manual';
+    await portalApi.logout(logoutReason);
     setUser(null);
     setTimeoutWarningSeconds(null);
     if (reason) setSessionNotice(reason);

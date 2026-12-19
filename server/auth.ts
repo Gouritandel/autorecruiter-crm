@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { db } from './db';
 
-const TOKEN_SECRET = process.env.PORTAL_JWT_SECRET || 'arc-portal-local-signing-key-2026-autorecruiter';
+const TOKEN_SECRET = process.env.PORTAL_JWT_SECRET || 'arc-portal-local-signing-key-2026-reqra';
 const TOKEN_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours server-side hard TTL
 
 export interface AuthenticatedUser {
@@ -117,7 +117,14 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
     res.status(403).json({ error: 'Account is deactivated or unavailable' });
     return;
   }
-  db.prepare('UPDATE profiles SET last_active_at = ? WHERE id = ?').run(new Date().toISOString(), decoded.sub);
+  const activeNow = new Date().toISOString();
+  db.prepare('UPDATE profiles SET last_active_at = ? WHERE id = ?').run(activeNow, decoded.sub);
+  if (row.role === 'recruiter') {
+    db.prepare("UPDATE freelancer_work_sessions SET last_seen_at = ? WHERE recruiter_id = ? AND status = 'active'").run(
+      activeNow,
+      decoded.sub
+    );
+  }
   req.user = mapProfileRow(row);
   next();
 }

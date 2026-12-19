@@ -169,6 +169,7 @@ export interface RecruiterEarning {
   recruiter_notice_elapsed_days?: number;
   lead_id: string;
   lead_name?: string;
+  referred_by_name?: string | null;
   client_id: string | null;
   client_name?: string;
   job_opening_id: string | null;
@@ -261,6 +262,58 @@ export interface PortalNotification {
   lead_id: string | null;
   is_read: boolean;
   created_at: string;
+}
+
+export interface WorkSession {
+  id: string;
+  recruiter_id: string;
+  recruiter_name: string;
+  recruiter_email: string;
+  team_id: string | null;
+  team_name: string;
+  work_date: string;
+  login_at: string;
+  logout_at: string | null;
+  last_seen_at: string;
+  duration_seconds: number;
+  logout_reason: string;
+  status: 'active' | 'completed';
+}
+
+export interface WorkSessionSummary {
+  recruiter_id: string;
+  recruiter_name: string;
+  recruiter_email: string;
+  team_name: string;
+  sessions_count: number;
+  total_seconds: number;
+  is_online: boolean;
+  first_login_at: string;
+  last_logout_at: string | null;
+  last_seen_at: string;
+}
+
+export interface WorkSessionsResponse {
+  sessions: WorkSession[];
+  summary: WorkSessionSummary[];
+  totals: {
+    totalSessions: number;
+    activeNow: number;
+    totalSeconds: number;
+    uniqueFreelancers: number;
+  };
+}
+
+export interface Announcement {
+  id: string;
+  title: string;
+  message: string;
+  team_id: string | null;
+  team_name: string | null;
+  created_by_name: string;
+  created_at: string;
+  audience_size?: number;
+  acked_count?: number;
 }
 
 export interface AuditLog {
@@ -405,6 +458,7 @@ export interface LeadTransfer {
   from_team_name?: string;
   to_team_id: string;
   to_team_name?: string;
+  referred_by_name?: string | null;
   note: string;
   status: 'pending' | 'approved' | 'rejected';
   decided_by: string | null;

@@ -1,4 +1,4 @@
--- AutoRecruiter CRM — Recruitment Management Portal
+-- Reqra — Recruitment Management Portal
 -- Migration 003: Postgres RPC Functions & Audit Triggers
 
 create or replace function public.normalize_phone_number(raw_phone text)

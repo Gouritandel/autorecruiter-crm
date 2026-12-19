@@ -366,6 +366,137 @@ function notifyUser(userId: string, title: string, message: string, leadId: stri
   );
 }
 
+function formatDurationHuman(totalSeconds: number): string {
+  const safe = Math.max(0, Math.round(totalSeconds));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+function formatDisplayTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+    timeZone: 'Asia/Kolkata',
+  });
+}
+
+function getIstDateKey(iso?: string): string {
+  return new Date(iso || Date.now()).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+}
+
+function getSupervisorRecipients(teamId: string | null): string[] {
+  const recipients = new Set<string>();
+  const admins = db.prepare("SELECT id FROM profiles WHERE role = 'admin' AND is_active = 1").all() as Array<{ id: string }>;
+  for (const a of admins) recipients.add(String(a.id));
+
+  if (teamId) {
+    const teamLeads = db
+      .prepare("SELECT id FROM profiles WHERE role = 'team_lead' AND is_active = 1 AND team_id = ?")
+      .all(teamId) as Array<{ id: string }>;
+    for (const tl of teamLeads) recipients.add(String(tl.id));
+
+    const teamRow = db.prepare('SELECT lead_id FROM teams WHERE id = ? AND lead_id IS NOT NULL').get(teamId) as
+      | { lead_id: string }
+      | undefined;
+    if (teamRow?.lead_id) {
+      const leadProfile = db.prepare('SELECT id FROM profiles WHERE id = ? AND is_active = 1').get(teamRow.lead_id) as
+        | { id: string }
+        | undefined;
+      if (leadProfile) recipients.add(String(leadProfile.id));
+    }
+  }
+  return Array.from(recipients);
+}
+
+function openFreelancerWorkSession(user: { id: string; full_name: string; role: string; team_id: string | null; team_name?: string }): string | null {
+  if (user.role !== 'recruiter') return null;
+  const nowIso = new Date().toISOString();
+
+  // Close any stale active sessions from a previous tab close / crash using their last_seen_at
+  const staleSessions = db
+    .prepare("SELECT id, login_at, last_seen_at FROM freelancer_work_sessions WHERE recruiter_id = ? AND status = 'active'")
+    .all(user.id) as Array<{ id: string; login_at: string; last_seen_at: string }>;
+  const closeStaleStmt = db.prepare(`
+    UPDATE freelancer_work_sessions
+    SET status = 'completed', logout_at = ?, duration_seconds = ?, logout_reason = 'auto_closed'
+    WHERE id = ?
+  `);
+  for (const s of staleSessions) {
+    const endIso = s.last_seen_at || s.login_at;
+    const dur = Math.max(0, Math.round((new Date(endIso).getTime() - new Date(s.login_at).getTime()) / 1000));
+    closeStaleStmt.run(endIso, dur, s.id);
+  }
+
+  const sessionId = crypto.randomUUID();
+  db.prepare(`
+    INSERT INTO freelancer_work_sessions (id, recruiter_id, team_id, work_date, login_at, last_seen_at, status)
+    VALUES (?, ?, ?, ?, ?, ?, 'active')
+  `).run(sessionId, user.id, user.team_id || null, getIstDateKey(nowIso), nowIso, nowIso);
+
+  const teamLabel = user.team_name ? ` (${user.team_name})` : '';
+  const recipients = getSupervisorRecipients(user.team_id);
+  for (const rid of recipients) {
+    notifyUser(
+      rid,
+      `Freelancer Login: ${user.full_name}`,
+      `${user.full_name}${teamLabel} logged in at ${formatDisplayTime(nowIso)}.`
+    );
+  }
+  return sessionId;
+}
+
+function closeFreelancerWorkSession(
+  user: { id: string; full_name: string; role: string; team_id: string | null },
+  rawReason: string
+): { id: string; login_at: string; logout_at: string; duration_seconds: number; logout_reason: string } | null {
+  if (user.role !== 'recruiter') return null;
+  const nowIso = new Date().toISOString();
+  const reason = rawReason === 'timeout' ? 'timeout' : 'manual';
+
+  const active = db
+    .prepare(`
+      SELECT ws.id, ws.login_at, ws.team_id, t.name as team_name
+      FROM freelancer_work_sessions ws
+      LEFT JOIN teams t ON t.id = ws.team_id
+      WHERE ws.recruiter_id = ? AND ws.status = 'active'
+      ORDER BY ws.login_at DESC
+      LIMIT 1
+    `)
+    .get(user.id) as { id: string; login_at: string; team_id: string | null; team_name?: string | null } | undefined;
+
+  if (!active) return null;
+
+  const durationSeconds = Math.max(0, Math.round((new Date(nowIso).getTime() - new Date(active.login_at).getTime()) / 1000));
+  db.prepare(`
+    UPDATE freelancer_work_sessions
+    SET status = 'completed', logout_at = ?, last_seen_at = ?, duration_seconds = ?, logout_reason = ?
+    WHERE id = ?
+  `).run(nowIso, nowIso, durationSeconds, reason, active.id);
+
+  const teamLabel = active.team_name ? ` (${active.team_name})` : '';
+  const reasonNote = reason === 'timeout' ? ' • inactivity timeout' : '';
+  const recipients = getSupervisorRecipients(active.team_id || user.team_id);
+  for (const rid of recipients) {
+    notifyUser(
+      rid,
+      `Freelancer Logout: ${user.full_name}`,
+      `${user.full_name}${teamLabel} logged out at ${formatDisplayTime(nowIso)} (in: ${formatDisplayTime(active.login_at)}${reasonNote}). Hours worked: ${formatDurationHuman(durationSeconds)}.`
+    );
+  }
+  return {
+    id: active.id,
+    login_at: active.login_at,
+    logout_at: nowIso,
+    duration_seconds: durationSeconds,
+    logout_reason: reason,
+  };
+}
+
 function runAutomation(): void {
   const pendingDays = Math.max(1, Math.round(numericSetting('pending_pool_days', 2)));
   const stalePending = db
@@ -615,8 +746,9 @@ app.post('/api/auth/login', (req, res) => {
   });
 
   const loginBonus = creditDailyLoginBonus(user);
+  const workSessionId = openFreelancerWorkSession(user);
 
-  res.json({ user, token, expiresAt, mode: 'local-sqlite', loginBonus });
+  res.json({ user, token, expiresAt, mode: 'local-sqlite', loginBonus, workSessionId });
 });
 
 app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -648,8 +780,148 @@ app.post('/api/auth/change-password', requireAuth, (req: AuthenticatedRequest, r
 });
 
 app.post('/api/auth/logout', requireAuth, (req: AuthenticatedRequest, res) => {
-  writeAuditLog(req.user!, 'USER_LOGOUT', 'profile', req.user!.id, {});
-  res.json({ ok: true });
+  const reason = String(req.body?.reason || 'manual').toLowerCase().includes('timeout') ? 'timeout' : 'manual';
+  const session = closeFreelancerWorkSession(req.user!, reason);
+  writeAuditLog(req.user!, 'USER_LOGOUT', 'profile', req.user!.id, {
+    reason,
+    ...(session ? { work_session_id: session.id, duration_seconds: session.duration_seconds, login_at: session.login_at, logout_at: session.logout_at } : {}),
+  });
+  res.json({ ok: true, session });
+});
+
+// ======================== FREELANCER WORK SESSIONS (ATTENDANCE & HOURS) ========================
+app.get('/api/work-sessions', requireAuth, requireRole('admin', 'team_lead'), (req: AuthenticatedRequest, res) => {
+  const u = req.user!;
+  const period = String(req.query.period || 'today'); // 'today' | '7d' | 'all'
+  const teamIdFilter = req.query.teamId ? String(req.query.teamId) : '';
+  const recruiterIdFilter = req.query.recruiterId ? String(req.query.recruiterId) : '';
+
+  const where: string[] = ["p.role = 'recruiter'"];
+  const params: Array<string | number> = [];
+
+  if (u.role === 'team_lead') {
+    const ownedTeams = getLeadTeamIdsForLead(u.id);
+    if (ownedTeams.length === 0) {
+      res.json({ sessions: [], summary: [], totals: { totalSessions: 0, activeNow: 0, totalSeconds: 0, uniqueFreelancers: 0 } });
+      return;
+    }
+    where.push(`COALESCE(ws.team_id, p.team_id) IN (${ownedTeams.map(() => '?').join(',')})`);
+    params.push(...ownedTeams);
+  } else if (teamIdFilter) {
+    where.push('COALESCE(ws.team_id, p.team_id) = ?');
+    params.push(teamIdFilter);
+  }
+
+  if (recruiterIdFilter) {
+    where.push('ws.recruiter_id = ?');
+    params.push(recruiterIdFilter);
+  }
+
+  const todayKey = getIstDateKey();
+  if (period === 'today') {
+    where.push('ws.work_date = ?');
+    params.push(todayKey);
+  } else if (period === '7d') {
+    const weekAgo = getIstDateKey(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000).toISOString());
+    where.push('ws.work_date >= ?');
+    params.push(weekAgo);
+  }
+
+  const rows = db
+    .prepare(`
+      SELECT ws.*, p.full_name as recruiter_name, p.email as recruiter_email, t.name as team_name
+      FROM freelancer_work_sessions ws
+      JOIN profiles p ON p.id = ws.recruiter_id
+      LEFT JOIN teams t ON t.id = COALESCE(ws.team_id, p.team_id)
+      WHERE ${where.join(' AND ')}
+      ORDER BY ws.login_at DESC
+      LIMIT 300
+    `)
+    .all(...params) as Array<Record<string, unknown>>;
+
+  const nowMs = Date.now();
+  const sessions = rows.map((r) => {
+    const status = String(r.status);
+    const loginAt = String(r.login_at);
+    const logoutAt = r.logout_at ? String(r.logout_at) : null;
+    const durationSeconds =
+      status === 'active'
+        ? Math.max(0, Math.round((nowMs - new Date(loginAt).getTime()) / 1000))
+        : Number(r.duration_seconds || 0);
+    return {
+      id: String(r.id),
+      recruiter_id: String(r.recruiter_id),
+      recruiter_name: String(r.recruiter_name),
+      recruiter_email: String(r.recruiter_email),
+      team_id: r.team_id ? String(r.team_id) : null,
+      team_name: r.team_name ? String(r.team_name) : 'Unassigned',
+      work_date: String(r.work_date),
+      login_at: loginAt,
+      logout_at: logoutAt,
+      last_seen_at: String(r.last_seen_at || loginAt),
+      duration_seconds: durationSeconds,
+      logout_reason: String(r.logout_reason || ''),
+      status: status as 'active' | 'completed',
+    };
+  });
+
+  // Per-freelancer summary across the filtered sessions
+  const summaryMap = new Map<
+    string,
+    {
+      recruiter_id: string;
+      recruiter_name: string;
+      recruiter_email: string;
+      team_name: string;
+      sessions_count: number;
+      total_seconds: number;
+      is_online: boolean;
+      first_login_at: string;
+      last_logout_at: string | null;
+      last_seen_at: string;
+    }
+  >();
+
+  for (const s of sessions) {
+    const existing = summaryMap.get(s.recruiter_id);
+    if (!existing) {
+      summaryMap.set(s.recruiter_id, {
+        recruiter_id: s.recruiter_id,
+        recruiter_name: s.recruiter_name,
+        recruiter_email: s.recruiter_email,
+        team_name: s.team_name,
+        sessions_count: 1,
+        total_seconds: s.duration_seconds,
+        is_online: s.status === 'active',
+        first_login_at: s.login_at,
+        last_logout_at: s.logout_at,
+        last_seen_at: s.last_seen_at,
+      });
+    } else {
+      existing.sessions_count += 1;
+      existing.total_seconds += s.duration_seconds;
+      existing.is_online = existing.is_online || s.status === 'active';
+      if (s.login_at < existing.first_login_at) existing.first_login_at = s.login_at;
+      if (s.logout_at && (!existing.last_logout_at || s.logout_at > existing.last_logout_at)) {
+        existing.last_logout_at = s.logout_at;
+      }
+      if (s.last_seen_at > existing.last_seen_at) existing.last_seen_at = s.last_seen_at;
+    }
+  }
+
+  const summary = Array.from(summaryMap.values()).sort((a, b) => {
+    if (a.is_online !== b.is_online) return a.is_online ? -1 : 1;
+    return b.total_seconds - a.total_seconds;
+  });
+
+  const totals = {
+    totalSessions: sessions.length,
+    activeNow: summary.filter((s) => s.is_online).length,
+    totalSeconds: sessions.reduce((acc, s) => acc + s.duration_seconds, 0),
+    uniqueFreelancers: summary.length,
+  };
+
+  res.json({ sessions, summary, totals });
 });
 
 // ======================== TEAMS (CLIENT + ROLE LINKED) ========================
@@ -1762,12 +2034,14 @@ app.get('/api/lead-transfers', requireAuth, (req: AuthenticatedRequest, res) => 
   const rows = db
     .prepare(`
       SELECT lt.*, cl.full_name as lead_name, cl.phone as lead_phone, cl.preferred_language as lead_language,
-             ft.name as from_team_name, tt.name as to_team_name, p.full_name as from_user_name
+             ft.name as from_team_name, tt.name as to_team_name, p.full_name as from_user_name,
+             ref.full_name as referred_by_name
       FROM lead_transfers lt
       JOIN candidate_leads cl ON cl.id = lt.lead_id
       JOIN teams tt ON tt.id = lt.to_team_id
       LEFT JOIN teams ft ON ft.id = cl.team_id
       LEFT JOIN profiles p ON p.id = lt.from_user_id
+      LEFT JOIN profiles ref ON ref.id = cl.referred_by
       ORDER BY CASE lt.status WHEN 'pending' THEN 0 ELSE 1 END, lt.created_at DESC
     `)
     .all() as Array<Record<string, unknown>>;
@@ -2830,11 +3104,13 @@ app.get('/api/earnings', requireAuth, (req: AuthenticatedRequest, res) => {
              p.notice_start_date as recruiter_notice_start_date,
              p.created_at as recruiter_created_at,
              cl.full_name as lead_name,
+             ref.full_name as referred_by_name,
              c.name as client_name,
              j.title as job_title
       FROM recruiter_earnings e
       JOIN profiles p ON p.id = e.recruiter_id
       JOIN candidate_leads cl ON cl.id = e.lead_id
+      LEFT JOIN profiles ref ON ref.id = cl.referred_by
       LEFT JOIN client_companies c ON c.id = e.client_id
       LEFT JOIN job_openings j ON j.id = e.job_opening_id
       ${where}
@@ -2863,6 +3139,7 @@ app.get('/api/earnings', requireAuth, (req: AuthenticatedRequest, res) => {
       recruiter_notice_elapsed_days: noticeElapsed,
       lead_id: String(r.lead_id),
       lead_name: String(r.lead_name),
+      referred_by_name: r.referred_by_name ? String(r.referred_by_name) : null,
       client_id: r.client_id ? String(r.client_id) : null,
       client_name: r.client_name ? String(r.client_name) : 'Client',
       job_opening_id: r.job_opening_id ? String(r.job_opening_id) : null,
@@ -2926,6 +3203,7 @@ app.get('/api/earnings', requireAuth, (req: AuthenticatedRequest, res) => {
       recruiter_notice_elapsed_days: 0,
       lead_id: '',
       lead_name: `Daily Login Bonus — Day ${Number(r.day_number)}`,
+      referred_by_name: null,
       client_id: null,
       client_name: 'Internal',
       job_opening_id: null,
@@ -3454,6 +3732,109 @@ app.post('/api/notifications/read-all', requireAuth, (req: AuthenticatedRequest,
   res.json({ ok: true });
 });
 
+// ======================== TEAM UPDATES / ANNOUNCEMENTS ========================
+app.post('/api/announcements', requireAuth, requireRole('admin', 'team_lead'), (req: AuthenticatedRequest, res) => {
+  const u = req.user!;
+  const title = String(req.body?.title || '').trim().slice(0, 140);
+  const message = String(req.body?.message || '').trim().slice(0, 2000);
+  if (!title || !message) {
+    res.status(400).json({ error: 'Title and message are required' });
+    return;
+  }
+
+  let teamId: string | null = null;
+  if (u.role === 'team_lead') {
+    teamId = u.team_id ? String(u.team_id) : null;
+    if (!teamId) {
+      res.status(400).json({ error: 'Your account is not linked to a team' });
+      return;
+    }
+  } else if (req.body?.team_id && req.body.team_id !== 'all') {
+    teamId = String(req.body.team_id);
+  }
+
+  const id = crypto.randomUUID();
+  db.prepare(`
+    INSERT INTO announcements (id, title, message, team_id, created_by, created_by_name)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(id, title, message, teamId, u.id, u.full_name || u.email);
+
+  const targets = db
+    .prepare("SELECT id FROM profiles WHERE role = 'recruiter' AND is_active = 1 AND (? IS NULL OR team_id = ?)")
+    .all(teamId, teamId) as Array<{ id: string }>;
+  const notif = db.prepare('INSERT INTO notifications (id, user_id, type, title, message) VALUES (?, ?, ?, ?, ?)');
+  for (const t of targets) {
+    notif.run(crypto.randomUUID(), t.id, 'system', `Update from ${u.full_name || 'Team Lead'}: ${title}`, message);
+  }
+
+  writeAuditLog(u, 'ANNOUNCEMENT_POSTED', 'announcement', id, { title, team_id: teamId, recipients: targets.length });
+  res.status(201).json({ id, recipients: targets.length });
+});
+
+app.get('/api/announcements/pending', requireAuth, requireRole('recruiter'), (req: AuthenticatedRequest, res) => {
+  const u = req.user!;
+  const rows = db
+    .prepare(`
+      SELECT a.*, t.name as team_name
+      FROM announcements a
+      LEFT JOIN teams t ON t.id = a.team_id
+      WHERE (a.team_id IS NULL OR a.team_id = ?)
+        AND NOT EXISTS (SELECT 1 FROM announcement_acks k WHERE k.announcement_id = a.id AND k.user_id = ?)
+      ORDER BY a.created_at DESC
+      LIMIT 10
+    `)
+    .all(u.team_id ?? null, u.id) as Array<Record<string, unknown>>;
+  res.json(rows.map((r) => ({
+    id: String(r.id),
+    title: String(r.title),
+    message: String(r.message),
+    team_id: r.team_id ? String(r.team_id) : null,
+    team_name: r.team_name ? String(r.team_name) : null,
+    created_by_name: String(r.created_by_name),
+    created_at: String(r.created_at),
+  })));
+});
+
+app.post('/api/announcements/:id/ack', requireAuth, requireRole('recruiter'), (req: AuthenticatedRequest, res) => {
+  const u = req.user!;
+  const a = db.prepare('SELECT * FROM announcements WHERE id = ?').get(String(req.params.id)) as Record<string, unknown> | undefined;
+  if (!a || (a.team_id && String(a.team_id) !== String(u.team_id || ''))) {
+    res.status(404).json({ error: 'Announcement not found' });
+    return;
+  }
+  db.prepare('INSERT OR IGNORE INTO announcement_acks (announcement_id, user_id) VALUES (?, ?)').run(String(a.id), u.id);
+  res.json({ ok: true });
+});
+
+app.get('/api/announcements', requireAuth, requireRole('admin', 'team_lead'), (req: AuthenticatedRequest, res) => {
+  const u = req.user!;
+  let sql = `
+    SELECT a.*, t.name as team_name,
+      (SELECT COUNT(*) FROM profiles p WHERE p.role = 'recruiter' AND p.is_active = 1 AND (a.team_id IS NULL OR p.team_id = a.team_id)) as audience_size,
+      (SELECT COUNT(*) FROM announcement_acks k WHERE k.announcement_id = a.id) as acked_count
+    FROM announcements a
+    LEFT JOIN teams t ON t.id = a.team_id
+  `;
+  const params: string[] = [];
+  if (u.role === 'team_lead') {
+    sql += ' WHERE (a.team_id IS NULL OR a.team_id = ?)';
+    params.push(String(u.team_id || ''));
+  }
+  sql += ' ORDER BY a.created_at DESC LIMIT 50';
+  const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+  res.json(rows.map((r) => ({
+    id: String(r.id),
+    title: String(r.title),
+    message: String(r.message),
+    team_id: r.team_id ? String(r.team_id) : null,
+    team_name: r.team_name ? String(r.team_name) : (r.team_id ? 'Team' : 'All Freelancers'),
+    created_by_name: String(r.created_by_name),
+    created_at: String(r.created_at),
+    audience_size: Number(r.audience_size || 0),
+    acked_count: Number(r.acked_count || 0),
+  })));
+});
+
 // ======================== ANALYTICS & REPORTS ========================
 app.get('/api/analytics/summary', requireAuth, (req: AuthenticatedRequest, res) => {
   const u = req.user!;
@@ -3741,5 +4122,5 @@ seedDemoData();
 runAutomation();
 setInterval(runAutomation, 60 * 60 * 1000).unref();
 app.listen(PORT, () => {
-  console.log(`[AutoRecruiter CRM API] Running on http://localhost:${PORT} (SQLite persistence active)`);
+  console.log(`[Reqra API] Running on http://localhost:${PORT} (SQLite persistence active)`);
 });

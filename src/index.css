@@ -112,3 +112,33 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #818cf8;
 }
+
+/* ===== Modern card elevation system ===== */
+/* Applies to content cards across all dashboards (panels + lead cards) */
+div.rounded-xl.border.border-slate-200.bg-white.p-4,
+div.rounded-xl.border.border-slate-200.bg-white.p-5,
+div.rounded-xl.border.border-slate-200.bg-white.p-6 {
+  box-shadow: 0 1px 2px 0 rgb(15 23 42 / 0.04), 0 1px 3px 0 rgb(15 23 42 / 0.06);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease, border-color 0.22s ease;
+}
+div.rounded-xl.border.border-slate-200.bg-white.p-4:hover,
+div.rounded-xl.border.border-slate-200.bg-white.p-5:hover,
+div.rounded-xl.border.border-slate-200.bg-white.p-6:hover {
+  transform: translateY(-2px);
+  border-color: rgb(203 213 225);
+  box-shadow: 0 12px 28px -12px rgb(15 23 42 / 0.22), 0 4px 10px -4px rgb(79 70 229 / 0.12);
+}
+
+/* Table containers: subtle lift too, without moving content rows */
+div.overflow-hidden.rounded-xl.border.border-slate-200.bg-white.shadow-xs {
+  transition: box-shadow 0.22s ease;
+}
+div.overflow-hidden.rounded-xl.border.border-slate-200.bg-white.shadow-xs:hover {
+  box-shadow: 0 12px 28px -14px rgb(15 23 42 / 0.18);
+}
+
+/* Inputs & selects: consistent focus ring */
+input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid rgb(99 102 241 / 0.35);
+  outline-offset: 1px;
+}

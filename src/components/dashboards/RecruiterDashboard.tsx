@@ -17,10 +17,12 @@ import {
   Eye,
   EyeOff,
   Flame,
+  Megaphone,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { portalApi } from '../../services/dataProvider';
 import {
+  Announcement,
   CLASSIFICATION_LABELS,
   LEAD_STATUSES,
   type CandidateLead,
@@ -75,6 +77,7 @@ export function RecruiterDashboard() {
   const [jobs, setJobs] = useState<JobOpening[]>([]);
   const [followUps, setFollowUps] = useState<FollowUp[]>([]);
   const [notifications, setNotifications] = useState<PortalNotification[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [earnings, setEarnings] = useState<{
     items: RecruiterEarning[];
     summary: { pendingVestingTotal: number; pendingTotal: number; eligibleTotal: number; approvedTotal: number; paidTotal: number };
@@ -131,7 +134,7 @@ export function RecruiterDashboard() {
   const [contactBusy, setContactBusy] = useState(false);
 
   const loadAll = useCallback(async () => {
-    const [ws, pool, jb, fu, nt, er, tr, teams, ins] = await Promise.all([
+    const [ws, pool, jb, fu, nt, er, tr, teams, ins, ann] = await Promise.all([
       portalApi.getFreelancerWorkspace(),
       portalApi.getSharedPool({}),
       portalApi.getJobs(),
@@ -141,6 +144,7 @@ export function RecruiterDashboard() {
       portalApi.getLeadTransfers(),
       portalApi.getTransferTeams(),
       portalApi.getEarningsInsights().catch(() => null),
+      portalApi.getPendingAnnouncements().catch(() => [] as Announcement[]),
     ]);
     setWorkspace(ws);
     setSharedPool(pool);
@@ -151,11 +155,28 @@ export function RecruiterDashboard() {
     setTransfers(tr);
     setTransferTeams(teams);
     setInsights(ins);
+    setAnnouncements(ann);
   }, []);
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  // Poll for new team-lead updates so popups appear without a manual refresh
+  useEffect(() => {
+    const timer = setInterval(() => {
+      portalApi.getPendingAnnouncements().then(setAnnouncements).catch(() => undefined);
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const handleAckAnnouncement = async (id: string) => {
+    try {
+      await portalApi.ackAnnouncement(id);
+    } finally {
+      setAnnouncements((prev) => prev.filter((a) => a.id !== id));
+    }
+  };
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -745,7 +766,7 @@ export function RecruiterDashboard() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-base font-bold text-[#0a192f]">My Referrals</h3>
-                <p className="mt-1 text-xs text-slate-500">Candidates you referred. Each conversion earns ₹{incentiveAmounts?.selfReferral ?? 1000} after the {workspace?.retentionDays ?? 60}-day retention period.</p>
+                <p className="mt-1 text-xs text-slate-500">Candidates you referred. Each conversion earns ₹{incentiveAmounts?.selfReferral ?? 1000} after the {workspace?.retentionDays ?? 60}-day retention period. If a referral isn't interested in your client, use "Transfer to Another Client" — on conversion you get 30% and the converting recruiter gets 70%.</p>
               </div>
               <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">{myReferrals.length} referred</span>
             </div>
@@ -773,6 +794,18 @@ export function RecruiterDashboard() {
                   <span>Client: {lead.client_name || '—'}</span>
                 </div>
                 {lead.last_remark && <p className="mt-2 rounded-lg bg-slate-50 p-2 text-[11px] text-slate-600">Latest: {lead.last_remark}</p>}
+                <div className="mt-4 flex justify-end">
+                  <button
+                    onClick={() => {
+                      setTransferTarget(lead);
+                      setTransferTeamId('');
+                      setTransferNote('');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-3 py-1.5 text-[11px] font-semibold text-violet-700 hover:bg-violet-100"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5" /> Transfer to Another Client
+                  </button>
+                </div>
               </div>
             ))}
             {myReferrals.length === 0 && (
@@ -983,7 +1016,7 @@ export function RecruiterDashboard() {
                     const pct = Math.min(100, Math.round(((item.candidate_days_worked ?? 0) / Math.max(1, item.vesting_days_required)) * 100));
                     return (
                       <tr key={item.id} className="hover:bg-slate-50">
-                        <td className="px-4 py-3"><p className="font-semibold text-[#0a192f]">{item.lead_name}</p><p className="text-[11px] text-slate-500">{item.client_name} • {item.job_title}</p></td>
+                        <td className="px-4 py-3"><p className="font-semibold text-[#0a192f]">{item.lead_name}</p><p className="text-[11px] text-slate-500">{item.client_name} • {item.job_title}</p>{item.referred_by_name && <p className="text-[10px] font-semibold text-violet-600">Referred by {item.referred_by_name}</p>}</td>
                         <td className="px-4 py-3"><span className="rounded-full bg-blue-50 px-2 py-0.5 font-semibold text-blue-700">{incentiveLabel(item.incentive_type)}</span></td>
                         <td className="px-4 py-3 font-display font-bold text-[#0a192f]">₹{item.amount}</td>
                         <td className="px-4 py-3"><div className="w-36"><div className="flex justify-between text-[10px]"><span>{item.candidate_days_worked ?? 0}d</span><span>{item.vesting_days_required}d</span></div><div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-emerald-600" style={{ width: `${pct}%` }} /></div></div></td>
@@ -1089,6 +1122,45 @@ export function RecruiterDashboard() {
           </form>
         </div>
       )}
+
+      {announcements.length > 0 && (() => {
+        const current = announcements[announcements.length - 1];
+        return (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#061020]/70 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-md animate-scale-in overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-slate-900/10">
+              <div className="relative bg-gradient-to-br from-[#0a192f] via-[#1e3a8a] to-[#4f46e5] px-6 pt-6 pb-8">
+                <div className="pointer-events-none absolute -top-10 -right-10 h-32 w-32 rounded-full bg-violet-400/30 blur-2xl" />
+                <div className="pointer-events-none absolute -bottom-12 -left-8 h-32 w-32 rounded-full bg-blue-400/30 blur-2xl" />
+                <div className="relative flex items-start gap-3">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/15 text-white ring-1 ring-white/25 backdrop-blur">
+                    <Megaphone className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 pt-0.5">
+                    <p className="text-[10px] font-bold tracking-[0.14em] text-blue-200 uppercase">
+                      Team Update{current.team_name ? ` • ${current.team_name}` : ''}
+                    </p>
+                    <h3 className="mt-1 font-display text-lg leading-snug font-bold text-white">{current.title}</h3>
+                  </div>
+                </div>
+                <p className="relative mt-3 text-[11px] font-medium text-blue-100/90">
+                  From {current.created_by_name} • {formatRelativeTime(current.created_at)}
+                  {announcements.length > 1 && <span className="ml-2 rounded-full bg-white/15 px-2 py-0.5 text-[10px] font-bold text-white">+{announcements.length - 1} more</span>}
+                </p>
+              </div>
+              <div className="px-6 py-5">
+                <p className="max-h-52 overflow-y-auto whitespace-pre-wrap text-sm leading-relaxed text-slate-700">{current.message}</p>
+                <button
+                  onClick={() => handleAckAnnouncement(current.id)}
+                  className="mt-5 w-full rounded-xl bg-gradient-to-r from-[#0a192f] to-[#4f46e5] px-4 py-2.5 text-sm font-bold text-white shadow-md transition hover:opacity-90 active:scale-[0.99]"
+                >
+                  OK, Got It
+                </button>
+                <p className="mt-2.5 text-center text-[10px] font-medium text-slate-400">Please acknowledge this update to continue</p>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       <FreelancerWatermark name={user?.full_name || ''} userId={user?.id || ''} />
 

@@ -1,5 +1,6 @@
 import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
 import type {
+  Announcement,
   AuditLog,
   AuthSession,
   CandidateLead,
@@ -30,6 +31,7 @@ import type {
   TeamPerformance,
   UserProfile,
   UserRole,
+  WorkSessionsResponse,
 } from '../types/portal';
 
 const SESSION_KEY = 'nt_portal_session_v1';
@@ -169,18 +171,30 @@ export const portalApi = {
     return res;
   },
 
-  async logout(): Promise<void> {
+  async logout(reason: 'manual' | 'timeout' = 'manual'): Promise<void> {
     try {
       if (isSupabaseConfigured && supabase) {
         await supabase.auth.signOut();
       } else if (getStoredToken()) {
-        await apiFetch('/api/auth/logout', { method: 'POST' });
+        await apiFetch('/api/auth/logout', { method: 'POST', body: JSON.stringify({ reason }) });
       }
     } catch {
       // Ignore network errors on logout
     } finally {
       this.saveSession(null);
     }
+  },
+
+  async getWorkSessions(params?: { period?: 'today' | '7d' | 'all'; teamId?: string; recruiterId?: string }): Promise<WorkSessionsResponse> {
+    if (isSupabaseConfigured && supabase) {
+      return { sessions: [], summary: [], totals: { totalSessions: 0, activeNow: 0, totalSeconds: 0, uniqueFreelancers: 0 } };
+    }
+    const qs = new URLSearchParams();
+    if (params?.period) qs.set('period', params.period);
+    if (params?.teamId) qs.set('teamId', params.teamId);
+    if (params?.recruiterId) qs.set('recruiterId', params.recruiterId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<WorkSessionsResponse>(`/api/work-sessions${suffix}`);
   },
 
   async getCurrentUser(): Promise<UserProfile> {
@@ -882,6 +896,22 @@ export const portalApi = {
       return;
     }
     await apiFetch(`/api/notifications/${id}/read`, { method: 'PATCH' });
+  },
+
+  async postAnnouncement(payload: { title: string; message: string; team_id?: string }): Promise<{ id: string; recipients: number }> {
+    return apiFetch('/api/announcements', { method: 'POST', body: JSON.stringify(payload) });
+  },
+
+  async getPendingAnnouncements(): Promise<Announcement[]> {
+    return apiFetch<Announcement[]>('/api/announcements/pending');
+  },
+
+  async ackAnnouncement(id: string): Promise<void> {
+    await apiFetch(`/api/announcements/${id}/ack`, { method: 'POST' });
+  },
+
+  async getAnnouncements(): Promise<Announcement[]> {
+    return apiFetch<Announcement[]>('/api/announcements');
   },
 
   async markAllNotificationsRead(): Promise<void> {

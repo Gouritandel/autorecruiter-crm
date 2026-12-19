@@ -4,6 +4,7 @@ import {
   Briefcase,
   Building2,
   CheckCircle2,
+  Clock,
   Download,
   FileSpreadsheet,
   LayoutDashboard,
@@ -53,11 +54,13 @@ import type {
   Team,
   UserProfile,
   UserRole,
+  WorkSessionsResponse,
 } from '../../types/portal';
 import { DashboardShell, type NavItem } from '../layout/DashboardShell';
 import { KpiCard } from '../common/KpiCard';
 import { StatusBadge } from '../common/StatusBadge';
 import { LeadDetailDrawer } from '../common/LeadDetailDrawer';
+import { WorkSessionsPanel } from '../common/WorkSessionsPanel';
 import { exportAdminRecruitmentExcel } from '../../utils/excelUtils';
 import { formatRelativeTime } from '../../utils/statusStyles';
 
@@ -115,6 +118,9 @@ export function AdminDashboard() {
   const [notifications, setNotifications] = useState<PortalNotification[]>([]);
   const [security, setSecurity] = useState<SecurityOverview | null>(null);
   const [secFilter, setSecFilter] = useState<'all' | 'suspicious'>('suspicious');
+  const [workSessions, setWorkSessions] = useState<WorkSessionsResponse | null>(null);
+  const [wsPeriod, setWsPeriod] = useState<'today' | '7d' | 'all'>('today');
+  const [wsTeamFilter, setWsTeamFilter] = useState('');
 
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -215,6 +221,27 @@ export function AdminDashboard() {
     });
   }, [period, teamFilter]);
 
+  const loadWorkSessions = useCallback(async () => {
+    const ws = await portalApi.getWorkSessions({
+      period: wsPeriod,
+      teamId: wsTeamFilter || undefined,
+    }).catch(() => null);
+    setWorkSessions(ws);
+  }, [wsPeriod, wsTeamFilter]);
+
+  useEffect(() => {
+    loadWorkSessions();
+  }, [loadWorkSessions]);
+
+  // Live refresh notifications and freelancer login/logout hours every 15s
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      portalApi.getNotifications().then(setNotifications).catch(() => undefined);
+      loadWorkSessions();
+    }, 15000);
+    return () => window.clearInterval(interval);
+  }, [loadWorkSessions]);
+
   useEffect(() => {
     loadAll();
   }, [loadAll]);
@@ -222,6 +249,7 @@ export function AdminDashboard() {
   const navItems: NavItem[] = [
     { id: 'overview', label: 'Executive Overview', icon: LayoutDashboard },
     { id: 'users', label: 'Users & Teams', icon: Users, badge: users.length },
+    { id: 'attendance', label: 'Attendance & Hours', icon: Clock, badge: workSessions?.totals.activeNow || undefined },
     { id: 'clients', label: 'Clients & Openings', icon: Building2, badge: jobs.filter((j) => j.status === 'open').length },
     { id: 'earnings', label: 'Wallets & 60d Incentives', icon: Wallet, badge: earnings.items.length },
     { id: 'settings', label: 'Portal & Incentive Rules', icon: Settings },
@@ -265,24 +293,37 @@ export function AdminDashboard() {
 
   const handleSaveUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    const isAdmin = userForm.role === 'admin';
+    const roleFields = isAdmin
+      ? {
+          team_id: null,
+          languages: [] as string[],
+          daily_target: 0,
+        }
+      : {
+          team_id: userForm.team_id || null,
+          languages: userForm.languages,
+          daily_target: Number(userForm.daily_target),
+          notice_period_days: Number(userForm.notice_period_days),
+        };
+
     if (editingUser) {
       await portalApi.updateUser(editingUser.id, {
         full_name: userForm.full_name,
         phone: userForm.phone,
         role: userForm.role,
-        team_id: userForm.team_id || null,
-        languages: userForm.languages,
-        daily_target: Number(userForm.daily_target),
-        notice_period_days: Number(userForm.notice_period_days),
+        ...roleFields,
         ...(userForm.password ? { new_password: userForm.password } : {}),
       });
       showToast(`Updated account for ${userForm.full_name}`);
     } else {
       await portalApi.createUser({
-        ...userForm,
-        team_id: userForm.team_id || null,
-        daily_target: Number(userForm.daily_target),
-        notice_period_days: Number(userForm.notice_period_days),
+        full_name: userForm.full_name,
+        email: userForm.email,
+        password: userForm.password,
+        phone: userForm.phone,
+        role: userForm.role,
+        ...roleFields,
       });
       showToast(`Created account for ${userForm.full_name}`);
     }
@@ -680,15 +721,21 @@ export function AdminDashboard() {
                       </td>
                       <td className="px-4 py-3 text-slate-600">{u.team_name || 'Global / All'}</td>
                       <td className="px-4 py-3">
-                        <div className="flex flex-wrap gap-1">
-                          {u.languages.map((l) => (
-                            <span key={l} className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700">
-                              {l}
-                            </span>
-                          ))}
-                        </div>
+                        {u.role === 'admin' ? (
+                          <span className="text-slate-400">—</span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1">
+                            {u.languages.map((l) => (
+                              <span key={l} className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700">
+                                {l}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </td>
-                      <td className="px-4 py-3 font-semibold">{u.daily_target} calls</td>
+                      <td className="px-4 py-3 font-semibold">
+                        {u.role === 'admin' ? <span className="font-normal text-slate-400">—</span> : `${u.daily_target} calls`}
+                      </td>
                       <td className="px-4 py-3">
                         <span
                           className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
@@ -1255,6 +1302,21 @@ export function AdminDashboard() {
         </div>
       )}
 
+      {/* TAB: ATTENDANCE & WORK HOURS */}
+      {activeTab === 'attendance' && (
+        <WorkSessionsPanel
+          data={workSessions}
+          period={wsPeriod}
+          onPeriodChange={setWsPeriod}
+          onRefresh={loadWorkSessions}
+          showTeamFilter
+          teams={teams}
+          teamFilter={wsTeamFilter}
+          onTeamFilterChange={setWsTeamFilter}
+          scopeLabel="All freelancer teams"
+        />
+      )}
+
       {/* TAB: SECURITY & COMPLIANCE */}
       {activeTab === 'security' && (
         <div className="space-y-6">
@@ -1547,11 +1609,24 @@ export function AdminDashboard() {
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
                 />
               </div>
-              <div>
+              <div className={userForm.role === 'admin' ? 'sm:col-span-2' : ''}>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">Role</label>
                 <select
                   value={userForm.role}
-                  onChange={(e) => setUserForm({ ...userForm, role: e.target.value as UserRole })}
+                  onChange={(e) => {
+                    const nextRole = e.target.value as UserRole;
+                    setUserForm((prev) => ({
+                      ...prev,
+                      role: nextRole,
+                      ...(prev.role === 'admin' && nextRole !== 'admin'
+                        ? {
+                            team_id: prev.team_id || teams[0]?.id || '',
+                            languages: prev.languages.length ? prev.languages : ['English', 'Hindi'],
+                            daily_target: prev.daily_target > 0 ? prev.daily_target : 10,
+                          }
+                        : {}),
+                    }));
+                  }}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
                 >
                   <option value="recruiter">HR Recruiter</option>
@@ -1559,66 +1634,72 @@ export function AdminDashboard() {
                   <option value="admin">Admin</option>
                 </select>
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">Assigned Team</label>
-                <select
-                  value={userForm.team_id}
-                  onChange={(e) => setUserForm({ ...userForm, team_id: e.target.value })}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                >
-                  <option value="">— No Team / Global —</option>
-                  {teams.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">Daily Lead Quota</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={userForm.daily_target}
-                  onChange={(e) => setUserForm({ ...userForm, daily_target: Number(e.target.value) })}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">Notice / Probation Days</label>
-                <select
-                  value={userForm.notice_period_days}
-                  onChange={(e) => setUserForm({ ...userForm, notice_period_days: Number(e.target.value) })}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                >
-                  <option value={30}>30 Days Notice</option>
-                  <option value={45}>45 Days Notice</option>
-                  <option value={60}>60 Days Notice</option>
-                  <option value={90}>90 Days Notice</option>
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-700">Spoken Languages</label>
-              <div className="flex flex-wrap gap-1.5">
-                {COMMON_LANGUAGES.map((l) => (
-                  <button
-                    key={l}
-                    type="button"
-                    onClick={() => toggleLang(l, userForm.languages, (langs) => setUserForm({ ...userForm, languages: langs }))}
-                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
-                      userForm.languages.includes(l) ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600'
-                    }`}
+              {userForm.role !== 'admin' && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">Assigned Team</label>
+                  <select
+                    value={userForm.team_id}
+                    onChange={(e) => setUserForm({ ...userForm, team_id: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
                   >
-                    {l}
-                  </button>
-                ))}
-              </div>
+                    <option value="">— No Team / Global —</option>
+                    {teams.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
+
+            {userForm.role !== 'admin' && (
+              <>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">Daily Lead Quota</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={userForm.daily_target}
+                      onChange={(e) => setUserForm({ ...userForm, daily_target: Number(e.target.value) })}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">Notice / Probation Days</label>
+                    <select
+                      value={userForm.notice_period_days}
+                      onChange={(e) => setUserForm({ ...userForm, notice_period_days: Number(e.target.value) })}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                    >
+                      <option value={30}>30 Days Notice</option>
+                      <option value={45}>45 Days Notice</option>
+                      <option value={60}>60 Days Notice</option>
+                      <option value={90}>90 Days Notice</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700">Spoken Languages</label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {COMMON_LANGUAGES.map((l) => (
+                      <button
+                        key={l}
+                        type="button"
+                        onClick={() => toggleLang(l, userForm.languages, (langs) => setUserForm({ ...userForm, languages: langs }))}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+                          userForm.languages.includes(l) ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {l}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
 
             <div className="flex justify-end gap-2 pt-2">
               <button

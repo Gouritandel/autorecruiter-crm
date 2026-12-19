@@ -57,12 +57,12 @@ export function LoginPage() {
         <div className="relative">
           <div className="flex items-center gap-3">
             <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-blue-500 via-indigo-600 to-violet-600 font-display text-lg font-extrabold text-white shadow-lg shadow-indigo-950/50 ring-1 ring-white/20">
-              NT
+              RQ
             </div>
             <div>
-              <h1 className="font-display text-xl font-bold tracking-tight">AutoRecruiter CRM</h1>
-              <p className="text-xs font-medium tracking-wider text-blue-300 uppercase">
-                Recruitment Operations Platform
+              <h1 className="font-display text-xl font-bold tracking-tight">REQRA</h1>
+              <p className="text-xs font-medium tracking-wide text-blue-300">
+                Redefining Recruitment. Reimagining Hiring.
               </p>
             </div>
           </div>
@@ -113,7 +113,7 @@ export function LoginPage() {
         </div>
 
         <div className="relative mt-10 flex items-center justify-between border-t border-white/10 pt-4 text-xs text-slate-400">
-          <span>AutoRecruiter CRM</span>
+          <span className="font-semibold text-slate-300">Powered by Neuro Transformers</span>
           <span className="inline-flex items-center gap-1.5 text-slate-300">
             <Database className="h-3.5 w-3.5 text-blue-400" />
             {mode === 'supabase' ? 'Connected: Supabase Auth & Postgres' : 'Connected: Persistent SQLite DB'}
@@ -132,7 +132,7 @@ export function LoginPage() {
               <p className="mt-1 text-xs text-slate-500">
                 {needsInitialSetup
                   ? 'No accounts exist in the database yet. Create your primary Administrator account to get started.'
-                  : 'Authenticate with your AutoRecruiter CRM credentials to access your role dashboard.'}
+                  : 'Authenticate with your REQRA credentials to access your role dashboard.'}
               </p>
             </div>
 

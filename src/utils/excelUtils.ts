@@ -268,7 +268,7 @@ export function downloadBlankCandidateTemplate(): void {
   ]);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Candidate Leads');
-  XLSX.writeFile(wb, 'autorecruiter_crm_candidate_upload_template.xlsx');
+  XLSX.writeFile(wb, 'reqra_candidate_upload_template.xlsx');
 }
 
 export function exportAdminRecruitmentExcel(params: {
@@ -346,5 +346,5 @@ export function exportAdminRecruitmentExcel(params: {
   XLSX.utils.book_append_sheet(wb, leadsSheet, 'Candidate Pipeline');
 
   const dateStamp = new Date().toISOString().slice(0, 10);
-  XLSX.writeFile(wb, `AutoRecruiter_CRM_Recruitment_Report_${dateStamp}.xlsx`);
+  XLSX.writeFile(wb, `Reqra_CRM_Recruitment_Report_${dateStamp}.xlsx`);
 }

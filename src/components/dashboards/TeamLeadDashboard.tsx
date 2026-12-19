@@ -4,9 +4,11 @@ import {
   ArrowLeftRight,
   Briefcase,
   CheckCircle2,
+  Clock,
   FileSpreadsheet,
   GitBranch,
   LayoutDashboard,
+  Megaphone,
   PhoneCall,
   RefreshCw,
   Search,
@@ -20,6 +22,7 @@ import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAx
 import { useAuth } from '../../context/AuthContext';
 import { portalApi, type AnalyticsResponse } from '../../services/dataProvider';
 import {
+  Announcement,
   CLASSIFICATION_LABELS,
   LEAD_STATUSES,
   SLOT_LABELS,
@@ -36,11 +39,13 @@ import {
   type PortalNotification,
   type Team,
   type UserProfile,
+  type WorkSessionsResponse,
 } from '../../types/portal';
 import { DashboardShell, type NavItem } from '../layout/DashboardShell';
 import { KpiCard } from '../common/KpiCard';
 import { StatusBadge } from '../common/StatusBadge';
 import { LeadDetailDrawer } from '../common/LeadDetailDrawer';
+import { WorkSessionsPanel } from '../common/WorkSessionsPanel';
 import {
   downloadBlankCandidateTemplate,
   extractAndCleanCandidateFile,
@@ -68,6 +73,12 @@ export function TeamLeadDashboard() {
   const [followUps, setFollowUps] = useState<FollowUp[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null);
   const [notifications, setNotifications] = useState<PortalNotification[]>([]);
+  const [workSessions, setWorkSessions] = useState<WorkSessionsResponse | null>(null);
+  const [wsPeriod, setWsPeriod] = useState<'today' | '7d' | 'all'>('today');
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [annTitle, setAnnTitle] = useState('');
+  const [annMessage, setAnnMessage] = useState('');
+  const [annSending, setAnnSending] = useState(false);
 
   // Slot 2 Cross-Client Circulation state
   const [slot2Scope, setSlot2Scope] = useState<'other_clients' | 'own_team'>('other_clients');
@@ -136,8 +147,29 @@ export function TeamLeadDashboard() {
     setTimeout(() => setToast(null), 4000);
   };
 
+  const handlePostAnnouncement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!annTitle.trim() || !annMessage.trim()) {
+      setErrorMsg('Please enter both a title and a message for the update.');
+      return;
+    }
+    setAnnSending(true);
+    setErrorMsg(null);
+    try {
+      const res = await portalApi.postAnnouncement({ title: annTitle.trim(), message: annMessage.trim() });
+      showToast(`Update sent — ${res.recipients} freelancer${res.recipients === 1 ? '' : 's'} will see the popup.`);
+      setAnnTitle('');
+      setAnnMessage('');
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to send update');
+    } finally {
+      setAnnSending(false);
+    }
+  };
+
   const loadAll = useCallback(async () => {
-    const [tm, us, ld, jb, fu, an, nt, s2, circ, ct, reqs, trs, pool] = await Promise.all([
+    const [tm, us, ld, jb, fu, an, nt, s2, circ, ct, reqs, trs, pool, anns] = await Promise.all([
       portalApi.getTeams(),
       portalApi.getUsers(),
       portalApi.getLeads({}),
@@ -151,6 +183,7 @@ export function TeamLeadDashboard() {
       portalApi.getLeadRequests(),
       portalApi.getLeadTransfers(),
       portalApi.getSharedPool({}),
+      portalApi.getAnnouncements().catch(() => [] as Announcement[]),
     ]);
     setTeams(tm);
     setTeamUsers(us.filter((u) => u.role === 'recruiter'));
@@ -165,11 +198,30 @@ export function TeamLeadDashboard() {
     setLeadTransfers(trs);
     setSharedPool(pool);
     setCirculationTargets(ct);
+    setAnnouncements(anns);
     if (tm[0]) {
       setTeamTargetInput(tm[0].daily_target);
       setQuotaPerRecruiterInput(tm[0].daily_recruiter_quota || 10);
     }
   }, [slot2Scope]);
+
+  const loadWorkSessions = useCallback(async () => {
+    const ws = await portalApi.getWorkSessions({ period: wsPeriod }).catch(() => null);
+    setWorkSessions(ws);
+  }, [wsPeriod]);
+
+  useEffect(() => {
+    loadWorkSessions();
+  }, [loadWorkSessions]);
+
+  // Live refresh notifications and team freelancer login/logout hours every 15s
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      portalApi.getNotifications().then(setNotifications).catch(() => undefined);
+      loadWorkSessions();
+    }, 15000);
+    return () => window.clearInterval(interval);
+  }, [loadWorkSessions]);
 
   useEffect(() => {
     loadAll();
@@ -194,6 +246,7 @@ export function TeamLeadDashboard() {
     { id: 'pool', label: 'Shared Pending Pool', icon: Users, badge: sharedPool.length },
     { id: 'jobs', label: 'Client Roles & JDs', icon: Briefcase, badge: jobs.filter((j) => j.status === 'open').length },
     { id: 'team', label: 'Team & 10/Day Quotas', icon: Users, badge: teamUsers.length },
+    { id: 'attendance', label: 'Attendance & Hours', icon: Clock, badge: workSessions?.totals.activeNow || undefined },
   ];
 
   const processUploadedFile = async (file: File) => {
@@ -504,6 +557,53 @@ export function TeamLeadDashboard() {
               accent="blue"
               progress={metrics.conversionRate}
             />
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="flex items-center gap-2 font-display text-sm font-bold text-[#0a192f]"><Megaphone className="h-4 w-4 text-[#4f46e5]" /> Post Update to Freelancers</h3>
+                <p className="mt-0.5 text-xs text-slate-500">Freelancers on your team will see this as a popup they must acknowledge with OK.</p>
+              </div>
+            </div>
+            <form onSubmit={handlePostAnnouncement} className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-12">
+              <input
+                value={annTitle}
+                onChange={(e) => setAnnTitle(e.target.value)}
+                placeholder="Update title (e.g. New shift timings from Monday)"
+                className="rounded-lg border border-slate-300 px-3 py-2 text-xs lg:col-span-4"
+                maxLength={140}
+              />
+              <input
+                value={annMessage}
+                onChange={(e) => setAnnMessage(e.target.value)}
+                placeholder="Message shown in the popup..."
+                className="rounded-lg border border-slate-300 px-3 py-2 text-xs lg:col-span-7"
+                maxLength={2000}
+              />
+              <button
+                type="submit"
+                disabled={annSending}
+                className="rounded-lg bg-gradient-to-r from-[#0a192f] to-[#4f46e5] px-4 py-2 text-xs font-bold text-white transition hover:opacity-90 disabled:opacity-60 lg:col-span-1"
+              >
+                {annSending ? 'Sending...' : 'Send'}
+              </button>
+            </form>
+            {announcements.length > 0 && (
+              <div className="mt-4 space-y-2 border-t border-slate-100 pt-3">
+                {announcements.slice(0, 5).map((a) => (
+                  <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[#0a192f]">{a.title}</p>
+                      <p className="truncate text-[11px] text-slate-500">{a.message} • {formatRelativeTime(a.created_at)}</p>
+                    </div>
+                    <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">
+                      {a.acked_count ?? 0}/{a.audience_size ?? 0} acknowledged
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
@@ -1081,9 +1181,10 @@ export function TeamLeadDashboard() {
                     <div>
                       <p className="font-bold text-[#0a192f]">{t.lead_name} → {t.to_team_name}</p>
                       <p className="text-[11px] text-slate-500">
-                        {t.from_user_name} ({t.from_team_name || 'Freelancer'}) • {t.lead_language || '—'} • {formatRelativeTime(t.created_at)}
+                        {t.from_user_name} ({t.from_team_name || 'Freelancer'}){t.referred_by_name && t.referred_by_name !== t.from_user_name ? ` • Referred by ${t.referred_by_name}` : ''} • {t.lead_language || '—'} • {formatRelativeTime(t.created_at)}
                       </p>
                       {t.note && <p className="mt-1 text-[11px] text-slate-600">Note: {t.note}</p>}
+                      <p className="mt-1 text-[10px] font-semibold text-violet-600">On conversion: referrer gets 30% • converting recruiter gets 70%</p>
                     </div>
                     <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${t.status === 'approved' ? 'bg-emerald-100 text-emerald-800' : t.status === 'rejected' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'}`}>
                       {t.status}
@@ -1470,6 +1571,17 @@ export function TeamLeadDashboard() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* TAB: ATTENDANCE & WORK HOURS */}
+      {activeTab === 'attendance' && (
+        <WorkSessionsPanel
+          data={workSessions}
+          period={wsPeriod}
+          onPeriodChange={setWsPeriod}
+          onRefresh={loadWorkSessions}
+          scopeLabel={primaryTeam?.name ? `Team: ${primaryTeam.name}` : 'Your team freelancers'}
+        />
       )}
 
       <LeadDetailDrawer
