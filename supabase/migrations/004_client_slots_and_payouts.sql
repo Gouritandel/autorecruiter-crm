@@ -1,4 +1,4 @@
--- AutoRecruiter CRM — Recruitment Management Portal
+-- Reqra — Recruitment Management Portal
 -- Migration 004: Client-Wise Teams, 3-Slot Pipeline, 2-Day Carryover & 30-45 Day Payout Vesting
 
 alter table public.teams

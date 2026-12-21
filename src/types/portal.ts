@@ -66,6 +66,7 @@ export interface UserProfile {
   team_id: string | null;
   team_name?: string;
   languages: string[];
+  region?: string;
   daily_target: number;
   weekly_target: number;
   monthly_target: number;
@@ -170,6 +171,7 @@ export interface RecruiterEarning {
   recruiter_notice_elapsed_days?: number;
   lead_id: string;
   lead_name?: string;
+  referred_by_name?: string | null;
   client_id: string | null;
   client_name?: string;
   job_opening_id: string | null;
@@ -195,13 +197,15 @@ export interface Announcement {
   message: string;
   audience: 'all' | 'team_lead' | 'recruiter' | 'team';
   team_id: string | null;
-  team_name?: string;
+  team_name?: string | null;
   created_by: string | null;
   created_by_name: string;
   created_by_role: string;
   is_active: boolean;
   created_at: string;
   can_manage?: boolean;
+  audience_size?: number;
+  acked_count?: number;
 }
 
 export interface LeadCirculation {
@@ -277,6 +281,46 @@ export interface PortalNotification {
   lead_id: string | null;
   is_read: boolean;
   created_at: string;
+}
+
+export interface WorkSession {
+  id: string;
+  recruiter_id: string;
+  recruiter_name: string;
+  recruiter_email: string;
+  team_id: string | null;
+  team_name: string;
+  work_date: string;
+  login_at: string;
+  logout_at: string | null;
+  last_seen_at: string;
+  duration_seconds: number;
+  logout_reason: string;
+  status: 'active' | 'completed';
+}
+
+export interface WorkSessionSummary {
+  recruiter_id: string;
+  recruiter_name: string;
+  recruiter_email: string;
+  team_name: string;
+  sessions_count: number;
+  total_seconds: number;
+  is_online: boolean;
+  first_login_at: string;
+  last_logout_at: string | null;
+  last_seen_at: string;
+}
+
+export interface WorkSessionsResponse {
+  sessions: WorkSession[];
+  summary: WorkSessionSummary[];
+  totals: {
+    totalSessions: number;
+    activeNow: number;
+    totalSeconds: number;
+    uniqueFreelancers: number;
+  };
 }
 
 export interface AuditLog {
@@ -374,6 +418,7 @@ export interface LeadBatchSummary {
 export interface FreelancerWorkspace {
   leads: CandidateLead[];
   poolLeads: CandidateLead[];
+  slots: { used: number; capacity: number; hidden: number };
   dailyUsed: number;
   dailyLimit: number;
   batchSize: number;
@@ -421,6 +466,7 @@ export interface LeadTransfer {
   from_team_name?: string;
   to_team_id: string;
   to_team_name?: string;
+  referred_by_name?: string | null;
   note: string;
   status: 'pending' | 'approved' | 'rejected';
   decided_by: string | null;
@@ -531,6 +577,7 @@ export interface PortalSettings {
   cross_team_origin_percent: string;
   cross_team_converting_percent: string;
   pending_pool_days: string;
+  stale_pool_days: string;
   [key: string]: string;
 }
 

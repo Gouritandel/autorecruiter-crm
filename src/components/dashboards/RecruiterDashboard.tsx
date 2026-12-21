@@ -1,13 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
-  Briefcase,
   CalendarClock,
   CheckCircle2,
   Clock,
   Layers,
   LayoutDashboard,
-  PhoneCall,
   Plus,
   Search,
   ShieldAlert,
@@ -17,14 +15,15 @@ import {
   Eye,
   EyeOff,
   Flame,
+  Megaphone,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { portalApi } from '../../services/dataProvider';
 import {
+  Announcement,
   CLASSIFICATION_LABELS,
   LEAD_STATUSES,
   type CandidateLead,
-  type EarningsInsights,
   type FreelancerWorkspace,
   type FollowUp,
   type IncentiveType,
@@ -53,17 +52,17 @@ function classificationBadgeClass(c: LeadClassification): string {
 function incentiveLabel(type: IncentiveType): string {
   switch (type) {
     case 'shared_pool':
-      return 'Shared Pool';
+      return 'Shared Pool Join';
     case 'self_referral':
-      return 'Self Referral';
+      return 'Self Referral Join';
     case 'cross_team_origin':
-      return 'Cross-Team Origin';
+      return 'Cross-Team Referral (You Referred)';
     case 'cross_team_converting':
-      return 'Cross-Team Convert';
+      return 'Cross-Team Referral (You Closed)';
     case 'login_bonus':
-      return 'Daily Login';
+      return 'Daily Login Bonus';
     default:
-      return 'Regular Lead';
+      return 'Regular Lead Join';
   }
 }
 
@@ -75,18 +74,19 @@ export function RecruiterDashboard() {
   const [jobs, setJobs] = useState<JobOpening[]>([]);
   const [followUps, setFollowUps] = useState<FollowUp[]>([]);
   const [notifications, setNotifications] = useState<PortalNotification[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [earnings, setEarnings] = useState<{
     items: RecruiterEarning[];
     summary: { pendingVestingTotal: number; pendingTotal: number; eligibleTotal: number; approvedTotal: number; paidTotal: number };
   }>({ items: [], summary: { pendingVestingTotal: 0, pendingTotal: 0, eligibleTotal: 0, approvedTotal: 0, paidTotal: 0 } });
   const [transfers, setTransfers] = useState<LeadTransfer[]>([]);
-  const [insights, setInsights] = useState<EarningsInsights | null>(null);
-  const [calcCounts, setCalcCounts] = useState({ regular: 4, sharedPool: 2, selfReferral: 1, crossTeam: 1, loginDays: 8 });
   const [transferTeams, setTransferTeams] = useState<
     Array<{ id: string; name: string; region: string; client_name: string; job_title: string }>
   >([]);
 
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
+  const [followUpLeadId, setFollowUpLeadId] = useState<string | null>(null);
+  const [drawerFocus, setDrawerFocus] = useState<'followup' | null>(null);
   const [viewBatch, setViewBatch] = useState<number | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -115,7 +115,6 @@ export function RecruiterDashboard() {
     city: '',
     preferred_language: user?.languages[0] || 'English',
     occupation: '',
-    job_preference: '',
     region: '',
     job_opening_id: '',
     remark: '',
@@ -131,7 +130,7 @@ export function RecruiterDashboard() {
   const [contactBusy, setContactBusy] = useState(false);
 
   const loadAll = useCallback(async () => {
-    const [ws, pool, jb, fu, nt, er, tr, teams, ins] = await Promise.all([
+    const [ws, pool, jb, fu, nt, er, tr, teams, ann] = await Promise.all([
       portalApi.getFreelancerWorkspace(),
       portalApi.getSharedPool({}),
       portalApi.getJobs(),
@@ -140,7 +139,7 @@ export function RecruiterDashboard() {
       portalApi.getEarnings(),
       portalApi.getLeadTransfers(),
       portalApi.getTransferTeams(),
-      portalApi.getEarningsInsights().catch(() => null),
+      portalApi.getPendingAnnouncements().catch(() => [] as Announcement[]),
     ]);
     setWorkspace(ws);
     setSharedPool(pool);
@@ -150,12 +149,28 @@ export function RecruiterDashboard() {
     setEarnings(er);
     setTransfers(tr);
     setTransferTeams(teams);
-    setInsights(ins);
+    setAnnouncements(ann);
   }, []);
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  // Poll for new team-lead updates so popups appear without a manual refresh
+  useEffect(() => {
+    const timer = setInterval(() => {
+      portalApi.getPendingAnnouncements().then(setAnnouncements).catch(() => undefined);
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const handleAckAnnouncement = async (id: string) => {
+    try {
+      await portalApi.ackAnnouncement(id);
+    } finally {
+      setAnnouncements((prev) => prev.filter((a) => a.id !== id));
+    }
+  };
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -279,6 +294,17 @@ export function RecruiterDashboard() {
   const batches = useMemo(() => workspace?.batches || [], [workspace]);
   const pendingFollowUps = followUps.filter((f) => !f.is_completed);
 
+  const followUpCandidates = useMemo(() => {
+    const terminal = new Set(['Joined', 'Selected', 'Offer Released', 'Rejected', 'Not Interested']);
+    const all = [...leads, ...claimedPoolLeads].filter((l) => !terminal.has(l.status));
+    const needsFollowUp = (l: CandidateLead) => l.status === 'Follow-up' || Boolean(l.next_follow_up_at);
+    return all.sort((a, b) => {
+      const diff = Number(needsFollowUp(b)) - Number(needsFollowUp(a));
+      if (diff !== 0) return diff;
+      return (a.next_follow_up_at || '9999').localeCompare(b.next_follow_up_at || '9999') || a.full_name.localeCompare(b.full_name);
+    });
+  }, [leads, claimedPoolLeads]);
+
   const activeBatch = useMemo(() => {
     return batches.find((b) => b.unlocked && b.processed < b.total) || null;
   }, [batches]);
@@ -335,20 +361,11 @@ export function RecruiterDashboard() {
     { id: 'referrals', label: 'Referrals & Transfers', icon: ArrowLeftRight, badge: transfers.filter((t) => t.status === 'pending').length },
     { id: 'wallet', label: 'Wallet & Incentives', icon: Wallet, badge: earnings.items.length },
     { id: 'followups', label: 'Follow-up Calendar', icon: CalendarClock, badge: pendingFollowUps.length },
-    { id: 'jobs', label: 'Job Preferences', icon: Briefcase, badge: jobs.filter((j) => j.status === 'open').length },
   ];
 
   const showToast = (msg: string) => {
     setCallToast(msg);
     setTimeout(() => setCallToast(null), 5000);
-  };
-
-  const handleQuickClickToCall = async (lead: CandidateLead) => {
-    const res = await portalApi.logClickToCall(lead.id);
-    showToast(`Dialing ${lead.full_name}`);
-    setSelectedLeadId(lead.id);
-    window.location.href = `tel:${res.phone.replace(/[^+\d]/g, '')}`;
-    await loadAll();
   };
 
   const handleClaim = async (lead: CandidateLead) => {
@@ -403,7 +420,6 @@ export function RecruiterDashboard() {
         city: '',
         preferred_language: user?.languages[0] || 'English',
         occupation: '',
-        job_preference: '',
         region: '',
         job_opening_id: '',
         remark: '',
@@ -412,6 +428,21 @@ export function RecruiterDashboard() {
       await loadAll();
     } catch (err) {
       setRefError((err as Error).message);
+    }
+  };
+
+  const handleFollowUpDone = async (lead: CandidateLead) => {
+    try {
+      await portalApi.updateLeadStatus(lead.id, {
+        status: lead.status === 'Follow-up' ? 'Contacted' : lead.status,
+        remark: 'Follow-up call completed',
+        callOutcome: 'Follow-up Done',
+        followUpAt: '',
+      });
+      showToast(`Follow-up marked done for ${lead.full_name}.`);
+      await loadAll();
+    } catch (err) {
+      showToast((err as Error).message);
     }
   };
 
@@ -523,7 +554,6 @@ export function RecruiterDashboard() {
 
       <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] text-slate-600 sm:grid-cols-4">
         <span>Occupation: {lead.occupation || '—'}</span>
-        <span>Preference: {lead.job_preference || lead.job_title || '—'}</span>
         <span>Region: {lead.region || lead.city || '—'}</span>
         <span>Follow-up: {lead.next_follow_up_at ? new Date(lead.next_follow_up_at).toLocaleDateString('en-IN') : '—'}</span>
       </div>
@@ -531,35 +561,18 @@ export function RecruiterDashboard() {
 
       <div className="mt-4 flex flex-wrap gap-2">
         <button
-          onClick={() => handleQuickClickToCall(lead)}
-          disabled={locked}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
-        >
-          <PhoneCall className="h-3.5 w-3.5" /> Call
-        </button>
-        <button
           onClick={() => setSelectedLeadId(lead.id)}
           disabled={locked}
           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
         >
-          Update Status
+          Update
         </button>
         <button
-          onClick={() => setSelectedLeadId(lead.id)}
-          disabled={locked}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-        >
-          Add Notes
-        </button>
-        <button
-          onClick={() => setSelectedLeadId(lead.id)}
-          disabled={locked}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-40"
-        >
-          <CalendarClock className="h-3.5 w-3.5" /> Interview
-        </button>
-        <button
-          onClick={() => setSelectedLeadId(lead.id)}
+          onClick={() => {
+            setFollowUpLeadId(lead.id);
+            setSelectedLeadId(null);
+            setActiveTab('followups');
+          }}
           disabled={locked}
           className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-40"
         >
@@ -587,11 +600,11 @@ export function RecruiterDashboard() {
       activeTab={activeTab}
       onTabChange={setActiveTab}
       title="Freelancer Workspace"
-      subtitle={`${user?.full_name} • ${user?.team_name || 'Assigned Team'} • Languages: ${user?.languages.join(', ') || '—'}`}
+      subtitle={`${user?.full_name} • ${user?.team_name || 'Assigned Team'} • ${user?.region ? `Region: ${user.region} • ` : ''}Languages: ${user?.languages.join(', ') || '—'}`}
       notifications={notifications}
       onRefreshNotifications={loadAll}
     >
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3 text-xs text-blue-900">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-2.5 text-xs text-blue-900">
         <div className="flex items-center gap-2">
           <ShieldAlert className="h-4 w-4 shrink-0 text-blue-700" />
           <span>
@@ -599,6 +612,10 @@ export function RecruiterDashboard() {
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-full bg-white px-3 py-1 font-semibold text-[#0a192f] ring-1 ring-blue-200">
+            Slots: {workspace?.slots.used ?? 0}/{workspace?.slots.capacity ?? 10}
+            {(workspace?.slots.hidden ?? 0) > 0 && <span className="ml-1 font-normal text-slate-500">(+{workspace?.slots.hidden} stored)</span>}
+          </span>
           <span className="rounded-full bg-white px-3 py-1 font-semibold text-[#0a192f] ring-1 ring-blue-200">
             Today: {workspace?.dailyUsed ?? 0}/{workspace?.dailyLimit ?? 10} leads
           </span>
@@ -624,7 +641,7 @@ export function RecruiterDashboard() {
       )}
 
       {activeTab === 'batch' && workspace && (
-        <div className="space-y-6">
+        <div className="space-y-4">
           <section className="nt-mission"><div><p className="nt-eyebrow">BATCH MISSION</p><h2>{activeBatch ? `Batch ${activeBatch.batch_number} · Keep going!` : batches.length ? 'All assigned batches processed' : 'Ready for your first batch?'}</h2><p>{completedBatches} completed {completedBatches === 1 ? 'batch' : 'batches'} · Every candidate deserves a great experience.</p><div className="nt-steps">{Array.from({length: activeBatch?.total ?? workspace.batchSize ?? 5}, (_, i) => <span key={i} className={i < (activeBatch?.processed ?? 0) ? 'done' : ''}>{i < (activeBatch?.processed ?? 0) ? '✓' : i+1}</span>)}</div></div><div className="nt-ring" style={{background: `conic-gradient(#a7f3d0 ${(activeBatch ? activeBatch.processed / Math.max(1, activeBatch.total) : batches.length ? 1 : 0)*100}%, #ffffff24 0)`}}><div>{activeBatch ? `${activeBatch.processed}/${activeBatch.total}` : batches.length ? '✓' : '0'}<small>Processed</small></div></div></section>
           {celebrate && <div className="nt-celebrate" role="status">🎉 Batch completed! Great work.<button onClick={() => setCelebrate(false)} aria-label="Dismiss celebration">×</button>{Array.from({length: 20}, (_, i) => <i key={i} style={{left: `${i*5}%`, animationDelay: `${i%5*0.09}s`, background: ['#a78bfa','#34d399','#fbbf24','#60a5fa'][i%4]}}/>)}</div>}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
@@ -664,7 +681,7 @@ export function RecruiterDashboard() {
             )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-xs">
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative">
                 <Search className="absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
@@ -686,10 +703,10 @@ export function RecruiterDashboard() {
             <span className="text-xs font-semibold text-slate-500">{filteredLeads.length} candidates in batch view</span>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
             {filteredLeads.map((lead) => renderLeadCard(lead, !lead.batch_unlocked && lead.lead_kind !== 'shared_pool'))}
             {filteredLeads.length === 0 && (
-              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500 xl:col-span-2">
+              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500 xl:col-span-3">
                 No candidates in this batch. Complete the current batch to unlock the next five leads.
               </div>
             )}
@@ -698,14 +715,14 @@ export function RecruiterDashboard() {
           {claimedPoolLeads.length > 0 && (
             <div>
               <h3 className="mb-3 font-display text-sm font-bold text-[#0a192f]">Claimed Shared-Pool Leads ({claimedPoolLeads.length})</h3>
-              <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">{claimedPoolLeads.map((lead) => renderLeadCard(lead))}</div>
+              <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">{claimedPoolLeads.map((lead) => renderLeadCard(lead))}</div>
             </div>
           )}
         </div>
       )}
 
       {activeTab === 'pool' && (
-        <div className="space-y-6">
+        <div className="space-y-4">
           <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -725,7 +742,7 @@ export function RecruiterDashboard() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">
             {sharedPool.map((lead) => (
               <div key={lead.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -742,7 +759,6 @@ export function RecruiterDashboard() {
                 </div>
                 <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] text-slate-600 sm:grid-cols-4">
                   <span>Occupation: {lead.occupation || '—'}</span>
-                  <span>Preference: {lead.job_preference || '—'}</span>
                   <span>Region: {lead.region || lead.city}</span>
                   <span>Origin: {lead.client_name || lead.team_name || 'Shared Pool'}</span>
                 </div>
@@ -756,25 +772,25 @@ export function RecruiterDashboard() {
               </div>
             ))}
             {sharedPool.length === 0 && (
-              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500 xl:col-span-2">No unclaimed pool leads match the current filters.</div>
+              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500 xl:col-span-3">No unclaimed pool leads match the current filters.</div>
             )}
           </div>
         </div>
       )}
 
       {activeTab === 'referrals' && (
-        <div className="space-y-6">
+        <div className="space-y-4">
           <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-base font-bold text-[#0a192f]">My Referrals</h3>
-                <p className="mt-1 text-xs text-slate-500">Candidates you referred. Each conversion earns ₹{incentiveAmounts?.selfReferral ?? 1000} after the {workspace?.retentionDays ?? 60}-day retention period.</p>
+                <p className="mt-1 text-xs text-slate-500">Candidates you referred. Conversion pays ₹{incentiveAmounts?.selfReferral ?? 1000} after the {workspace?.retentionDays ?? 60}-day clause. Not a fit for your client? Use "Transfer to Another Client" — you get 30%, the closing recruiter 70%.</p>
               </div>
               <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">{myReferrals.length} referred</span>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">
             {myReferrals.map((lead) => (
               <div key={lead.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -791,15 +807,26 @@ export function RecruiterDashboard() {
                 </div>
                 <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] text-slate-600 sm:grid-cols-4">
                   <span>Occupation: {lead.occupation || '—'}</span>
-                  <span>Preference: {lead.job_preference || '—'}</span>
                   <span>Referred: {lead.created_at ? formatRelativeTime(lead.created_at) : '—'}</span>
                   <span>Client: {lead.client_name || '—'}</span>
                 </div>
                 {lead.last_remark && <p className="mt-2 rounded-lg bg-slate-50 p-2 text-[11px] text-slate-600">Latest: {lead.last_remark}</p>}
+                <div className="mt-4 flex justify-end">
+                  <button
+                    onClick={() => {
+                      setTransferTarget(lead);
+                      setTransferTeamId('');
+                      setTransferNote('');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-3 py-1.5 text-[11px] font-semibold text-violet-700 hover:bg-violet-100"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5" /> Transfer to Another Client
+                  </button>
+                </div>
               </div>
             ))}
             {myReferrals.length === 0 && (
-              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500 xl:col-span-2">No referrals yet. Use "Add Personal Referral" below to submit your first candidate.</div>
+              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500 xl:col-span-3">No referrals yet. Use "Add Personal Referral" below to submit your first candidate.</div>
             )}
           </div>
 
@@ -829,13 +856,12 @@ export function RecruiterDashboard() {
       )}
 
       {activeTab === 'wallet' && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
-            <KpiCard label="Pending" value={`₹${walletPending.toLocaleString('en-IN')}`} subtitle="Awaiting retention period" icon={Clock} accent="amber" />
-            <KpiCard label="Eligible" value={`₹${earnings.summary.eligibleTotal.toLocaleString('en-IN')}`} subtitle="Ready for approval" icon={CheckCircle2} accent="blue" />
-            <KpiCard label="Approved" value={`₹${earnings.summary.approvedTotal.toLocaleString('en-IN')}`} subtitle="Payment approved" icon={UserCheck} accent="violet" />
-            <KpiCard label="Paid" value={`₹${earnings.summary.paidTotal.toLocaleString('en-IN')}`} subtitle="Disbursed" icon={Wallet} accent="emerald" />
-            <KpiCard label="Retention Rule" value={`${workspace?.retentionDays ?? 60}d`} subtitle={workspace?.incentivesEnabled === false ? 'Incentives paused by admin' : 'Configurable by admin'} icon={ShieldAlert} accent="navy" />
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <KpiCard label="Pending" value={`₹${walletPending.toLocaleString('en-IN')}`} subtitle={`Waiting for ${workspace?.retentionDays ?? 60}-day retention`} icon={Clock} accent="amber" />
+            <KpiCard label="Eligible" value={`₹${earnings.summary.eligibleTotal.toLocaleString('en-IN')}`} subtitle="60-day clause met — ready for payout" icon={CheckCircle2} accent="blue" />
+            <KpiCard label="Approved" value={`₹${earnings.summary.approvedTotal.toLocaleString('en-IN')}`} subtitle="Approved for month-end payout" icon={UserCheck} accent="violet" />
+            <KpiCard label="Paid" value={`₹${earnings.summary.paidTotal.toLocaleString('en-IN')}`} subtitle="Disbursed to you" icon={Wallet} accent="emerald" />
           </div>
 
           {workspace?.loginBonus?.enabled && (
@@ -890,110 +916,30 @@ export function RecruiterDashboard() {
             </div>
           )}
 
-          {(() => {
-            const amt = insights?.amounts ?? {
-              regular: incentiveAmounts?.regular ?? 500,
-              sharedPool: incentiveAmounts?.sharedPool ?? 700,
-              selfReferral: incentiveAmounts?.selfReferral ?? 1000,
-              crossTeamConverting: incentiveAmounts?.crossTeamTotal ?? 700,
-              loginBonus: insights?.amounts?.loginBonus ?? incentiveAmounts?.loginBonus ?? 500,
-              loginBonusDays: insights?.amounts?.loginBonusDays ?? incentiveAmounts?.loginBonusDays ?? 8,
-              retentionDays: workspace?.retentionDays ?? 60,
-              incentivesEnabled: workspace?.incentivesEnabled !== false,
-            };
-            const loginBonusAmt = amt.loginBonus ?? 500;
-            const loginBonusDays = amt.loginBonusDays ?? 8;
-            const monthlyEstimate =
-              calcCounts.regular * amt.regular +
-              calcCounts.sharedPool * amt.sharedPool +
-              calcCounts.selfReferral * amt.selfReferral +
-              calcCounts.crossTeam * amt.crossTeamConverting +
-              calcCounts.loginDays * loginBonusAmt;
-            const calcRows: Array<{ key: keyof typeof calcCounts; label: string; per: number; hint: string }> = [
-              { key: 'regular', label: 'Regular leads', per: amt.regular, hint: 'Assigned batch leads' },
-              { key: 'sharedPool', label: 'Shared pool claims', per: amt.sharedPool, hint: 'Claimed from pool' },
-              { key: 'selfReferral', label: 'Self referrals', per: amt.selfReferral, hint: 'Your personal referrals' },
-              { key: 'crossTeam', label: 'Cross-team conversions', per: amt.crossTeamConverting, hint: '70% converting share' },
-              { key: 'loginDays', label: 'Daily login bonus', per: loginBonusAmt, hint: `Login ${loginBonusDays} days in a row` },
-            ];
-            return (
-              <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h3 className="font-display text-sm font-bold text-[#0a192f]">Earnings Calculator</h3>
-                      <p className="mt-0.5 text-xs text-slate-500">Estimate monthly incentives from expected conversions</p>
-                    </div>
-                    <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold uppercase ${amt.incentivesEnabled ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
-                      {amt.incentivesEnabled ? 'Incentives On' : 'Paused'}
-                    </span>
-                  </div>
-                  <div className="mt-4 space-y-3">
-                    {calcRows.map((row) => (
-                      <div key={row.key} className="flex items-center gap-3 rounded-lg border border-slate-100 bg-slate-50/60 px-3 py-2.5">
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-bold text-[#0a192f]">{row.label}</p>
-                          <p className="text-[11px] text-slate-500">₹{row.per.toLocaleString('en-IN')} per conversion • {row.hint}</p>
-                        </div>
-                        <input
-                          type="number"
-                          min={0}
-                          value={calcCounts[row.key]}
-                          onChange={(e) => setCalcCounts((c) => ({ ...c, [row.key]: Math.max(0, Math.min(99, Number(e.target.value) || 0)) }))}
-                          className="w-16 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-center text-sm font-bold text-[#0a192f] focus:border-[#4f46e5] focus:outline-none"
-                        />
-                        <span className="w-20 text-right text-xs font-semibold text-slate-600">₹{(calcCounts[row.key] * row.per).toLocaleString('en-IN')}</span>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="mt-4 flex items-center justify-between rounded-xl bg-gradient-to-r from-[#0a192f] to-[#4f46e5] px-4 py-3 text-white">
-                    <div>
-                      <p className="text-[11px] font-semibold uppercase tracking-wide text-white/70">Estimated monthly earning</p>
-                      <p className="font-display text-xl font-bold">₹{monthlyEstimate.toLocaleString('en-IN')}</p>
-                    </div>
-                    <p className="max-w-[45%] text-right text-[10px] leading-snug text-white/70">
-                      Paid after {amt.retentionDays} days of employment per conversion. Pending → eligible → approved → paid.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h3 className="font-display text-sm font-bold text-[#0a192f]">Team Leaderboard</h3>
-                      <p className="mt-0.5 text-xs text-slate-500">Top earners in your team by total incentives</p>
-                    </div>
-                    <Users className="h-4 w-4 text-slate-400" />
-                  </div>
-                  <div className="mt-4 overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase">
-                        <tr><th className="pb-2 pr-2">#</th><th className="pb-2 pr-2">Freelancer</th><th className="pb-2 pr-2 text-right">Conversions</th><th className="pb-2 pr-2 text-right">Pending</th><th className="pb-2 pr-2 text-right">Eligible</th><th className="pb-2 pr-2 text-right">Paid</th><th className="pb-2 text-right">Total</th></tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {(insights?.leaderboard || []).map((row, idx) => (
-                          <tr key={row.recruiter_id} className={row.is_me ? 'bg-blue-50/60 font-semibold' : 'hover:bg-slate-50'}>
-                            <td className="py-2 pr-2">
-                              <span className={`inline-flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold ${idx === 0 ? 'bg-amber-100 text-amber-800' : idx === 1 ? 'bg-slate-200 text-slate-700' : idx === 2 ? 'bg-orange-100 text-orange-800' : 'bg-slate-50 text-slate-500'}`}>{idx + 1}</span>
-                            </td>
-                            <td className="py-2 pr-2">
-                              <p className="font-semibold text-[#0a192f]">{row.full_name}{row.is_me && <span className="ml-1.5 rounded bg-blue-100 px-1.5 py-0.5 text-[9px] font-bold text-blue-700">YOU</span>}</p>
-                            </td>
-                            <td className="py-2 pr-2 text-right text-slate-600">{row.conversions}</td>
-                            <td className="py-2 pr-2 text-right text-amber-700">₹{row.pending.toLocaleString('en-IN')}</td>
-                            <td className="py-2 pr-2 text-right text-blue-700">₹{row.eligible.toLocaleString('en-IN')}</td>
-                            <td className="py-2 pr-2 text-right text-emerald-700">₹{row.paid.toLocaleString('en-IN')}</td>
-                            <td className="py-2 text-right font-display font-bold text-[#0a192f]">₹{row.total.toLocaleString('en-IN')}</td>
-                          </tr>
-                        ))}
-                        {(insights?.leaderboard || []).length === 0 && <tr><td colSpan={7} className="py-6 text-center text-slate-500">Leaderboard loads once teammates have incentive records.</td></tr>}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+            <h3 className="font-display text-sm font-bold text-[#0a192f]">How You Get Paid</h3>
+            <div className="mt-3 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 xl:grid-cols-4">
+              <div className="rounded-lg bg-slate-50 p-3">
+                <p className="font-bold text-[#0a192f]">1. Mark the candidate</p>
+                <p className="mt-1 text-slate-500">When you mark a lead as <span className="font-semibold">Joined</span>, the incentive is recorded automatically — ₹{incentiveAmounts?.regular ?? 500} regular • ₹{incentiveAmounts?.sharedPool ?? 700} pool • ₹{incentiveAmounts?.selfReferral ?? 1000} referral.</p>
               </div>
-            );
-          })()}
+              <div className="rounded-lg bg-slate-50 p-3">
+                <p className="font-bold text-[#0a192f]">2. Wait {workspace?.retentionDays ?? 60} days</p>
+                <p className="mt-1 text-slate-500">The candidate must complete {workspace?.retentionDays ?? 60} days at the company. Until then it stays <span className="font-semibold text-amber-700">Pending</span>.</p>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3">
+                <p className="font-bold text-[#0a192f]">3. Becomes Eligible</p>
+                <p className="mt-1 text-slate-500">After {workspace?.retentionDays ?? 60} days it moves to <span className="font-semibold text-blue-700">Eligible</span> automatically — ready for payout.</p>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3">
+                <p className="font-bold text-[#0a192f]">4. Month-end payout</p>
+                <p className="mt-1 text-slate-500">Approved and paid out by your Team Lead at month end. Track every earning in the table below.</p>
+              </div>
+            </div>
+            {workspace?.incentivesEnabled === false && (
+              <p className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-700">Incentives are currently paused by the admin.</p>
+            )}
+          </div>
 
           <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
             <div className="overflow-x-auto">
@@ -1006,8 +952,8 @@ export function RecruiterDashboard() {
                     const pct = Math.min(100, Math.round(((item.candidate_days_worked ?? 0) / Math.max(1, item.vesting_days_required)) * 100));
                     return (
                       <tr key={item.id} className="hover:bg-slate-50">
-                        <td className="px-4 py-3"><p className="font-semibold text-[#0a192f]">{item.lead_name}</p><p className="text-[11px] text-slate-500">{item.client_name} • {item.job_title}</p></td>
-                        <td className="px-4 py-3"><span className="rounded-full bg-blue-50 px-2 py-0.5 font-semibold text-blue-700">{incentiveLabel(item.incentive_type)}</span></td>
+                        <td className="px-4 py-3"><p className="font-semibold text-[#0a192f]">{item.lead_name}</p><p className="text-[11px] text-slate-500">{item.client_name} • {item.job_title}</p>{item.referred_by_name && <p className="text-[10px] font-semibold text-violet-600">Referred by {item.referred_by_name}</p>}</td>
+                        <td className="px-4 py-3"><span className="rounded-full bg-blue-50 px-2 py-0.5 font-semibold text-blue-700">{incentiveLabel(item.incentive_type)}</span>{item.notes && <p className="mt-1 max-w-56 text-[10px] leading-snug text-slate-400">{item.notes}</p>}</td>
                         <td className="px-4 py-3 font-display font-bold text-[#0a192f]">₹{item.amount}</td>
                         <td className="px-4 py-3"><div className="w-36"><div className="flex justify-between text-[10px]"><span>{item.candidate_days_worked ?? 0}d</span><span>{item.vesting_days_required}d</span></div><div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-emerald-600" style={{ width: `${pct}%` }} /></div></div></td>
                         <td className="px-4 py-3"><span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${item.status === 'paid' ? 'bg-emerald-100 text-emerald-800' : item.status === 'approved' ? 'bg-violet-100 text-violet-800' : item.status === 'eligible' ? 'bg-blue-100 text-blue-800' : 'bg-amber-100 text-amber-800'}`}>{item.status.replace('_', ' ')}</span></td>
@@ -1024,11 +970,53 @@ export function RecruiterDashboard() {
       )}
 
       {activeTab === 'followups' && (
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+        <div className="space-y-4">
+          {followUpLeadId && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+              <span className="font-semibold">
+                Follow-ups for {followUps.find((f) => f.lead_id === followUpLeadId)?.lead_name || leads.find((l) => l.id === followUpLeadId)?.full_name || 'selected candidate'}
+              </span>
+              <button onClick={() => setFollowUpLeadId(null)} className="font-semibold text-amber-700 underline hover:text-amber-900">Show all</button>
+            </div>
+          )}
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+          <h3 className="mb-1 font-display text-sm font-bold text-[#0a192f]">Candidates Needing Follow-up ({followUpCandidates.length})</h3>
+          <p className="mb-4 text-xs text-slate-500">Candidates marked “Follow-up” or with a scheduled next follow-up date are listed first.</p>
+          <div className="space-y-3">
+            {followUpCandidates.map((lead) => (
+              <div key={lead.id} className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-xs ${lead.id === followUpLeadId ? 'border-amber-300 bg-amber-50/60 ring-2 ring-amber-300' : 'border-slate-200 bg-white'}`}>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button onClick={() => setSelectedLeadId(lead.id)} className="font-bold text-[#0a192f] hover:text-blue-700">{lead.full_name}</button>
+                    <StatusBadge status={lead.status} />
+                    {(lead.status === 'Follow-up' || lead.next_follow_up_at) && (
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-700">Follow-up needed</span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-slate-500">{renderContactChip(lead)} • {lead.city} • {lead.preferred_language}</p>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    {lead.next_follow_up_at ? `Next follow-up: ${new Date(lead.next_follow_up_at).toLocaleString('en-IN')}` : 'No follow-up date set'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button onClick={() => handleFollowUpDone(lead)} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700">
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Mark Done
+                  </button>
+                  <button onClick={() => { setDrawerFocus('followup'); setSelectedLeadId(lead.id); }} className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 font-semibold text-blue-700 hover:bg-blue-100">
+                    Reschedule
+                  </button>
+                </div>
+              </div>
+            ))}
+            {followUpCandidates.length === 0 && <p className="text-xs text-slate-500">No candidates need follow-up right now.</p>}
+          </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
           <h3 className="mb-4 font-display text-sm font-bold text-[#0a192f]">Follow-up Reminders ({followUps.length})</h3>
           <div className="space-y-3">
             {followUps.map((f) => (
-              <div key={f.id} className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-xs ${f.is_completed ? 'border-slate-100 bg-slate-50 opacity-70' : 'border-amber-200 bg-amber-50/30'}`}>
+              <div key={f.id} className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-xs ${f.is_completed ? 'border-slate-100 bg-slate-50 opacity-70' : 'border-amber-200 bg-amber-50/30'} ${f.lead_id === followUpLeadId ? 'ring-2 ring-amber-400' : ''}`}>
                 <div>
                   <div className="flex items-center gap-2"><span className="font-bold text-[#0a192f]">{f.lead_name}</span><span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700">{f.lead_language}</span></div>
                   <p className="mt-1 text-slate-600">{f.note}</p>
@@ -1041,30 +1029,13 @@ export function RecruiterDashboard() {
               </div>
             ))}
             {followUps.length === 0 && <p className="text-xs text-slate-500">No follow-ups scheduled.</p>}
+            {followUpLeadId && !followUps.some((f) => f.lead_id === followUpLeadId) && (
+              <p className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-3 text-xs text-slate-500">
+                No follow-up scheduled for this candidate yet. Open the lead from My 5-Lead Batches and use “Schedule Follow-up” in the drawer to create one.
+              </p>
+            )}
           </div>
-        </div>
-      )}
-
-      {activeTab === 'jobs' && (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {jobs.filter((j) => j.status === 'open').map((j) => {
-            const langMatch = j.required_languages.some((l) => user?.languages.some((ul) => ul.toLowerCase() === l.toLowerCase()));
-            return (
-              <div key={j.id} className={`rounded-xl border bg-white p-5 shadow-xs ${langMatch ? 'border-blue-200 ring-1 ring-blue-100' : 'border-slate-200'}`}>
-                <div className="flex items-start justify-between gap-2">
-                  <div><p className="font-display text-sm font-bold text-[#0a192f]">{j.title}</p><p className="text-xs text-slate-500">{j.client_name} • {j.city}</p></div>
-                  {langMatch && <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">Language Match</span>}
-                </div>
-                <div className="mt-3 space-y-1.5 text-xs text-slate-600">
-                  <p><span className="font-semibold text-slate-700">Compensation:</span> {j.salary_range}</p>
-                  <p><span className="font-semibold text-slate-700">Education:</span> {j.min_education}</p>
-                  <p><span className="font-semibold text-slate-700">Openings:</span> {j.positions_total - j.positions_filled} remaining</p>
-                </div>
-                {j.description && <p className="mt-2 line-clamp-3 rounded-lg bg-slate-50 p-2.5 text-[11px] text-slate-600">{j.description}</p>}
-                <div className="mt-3 flex flex-wrap gap-1">{j.required_languages.map((l) => <span key={l} className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">{l}</span>)}</div>
-              </div>
-            );
-          })}
+          </div>
         </div>
       )}
 
@@ -1080,20 +1051,19 @@ export function RecruiterDashboard() {
 
       {refModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#061020]/60 p-4 backdrop-blur-xs" onClick={() => setRefModalOpen(false)}>
-          <form onSubmit={handleSubmitReferral} onClick={(e) => e.stopPropagation()} className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+          <form onSubmit={handleSubmitReferral} onClick={(e) => e.stopPropagation()} className="max-h-[90vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
             <div><h3 className="font-display text-base font-bold text-[#0a192f]">Add Personal Referral</h3><p className="text-xs text-slate-500">Referral incentive: ₹{incentiveAmounts?.selfReferral ?? 1000} after retention.</p></div>
             {refError && <div className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-700">{refError}</div>}
-            <div className="grid grid-cols-2 gap-3">
-              <div className="col-span-2"><label className="mb-1 block text-xs font-semibold text-slate-700">Candidate Name</label><input required value={refForm.full_name} onChange={(e) => setRefForm({ ...refForm, full_name: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div><label className="mb-1 block text-xs font-semibold text-slate-700">Candidate Name</label><input required value={refForm.full_name} onChange={(e) => setRefForm({ ...refForm, full_name: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Phone</label><input required value={refForm.phone} onChange={(e) => setRefForm({ ...refForm, phone: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Email (optional)</label><input type="email" value={refForm.email} onChange={(e) => setRefForm({ ...refForm, email: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Language</label><select value={refForm.preferred_language} onChange={(e) => setRefForm({ ...refForm, preferred_language: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs">{COMMON_LANGUAGES.map((l) => <option key={l} value={l}>{l}</option>)}</select></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Education</label><input value={refForm.education} onChange={(e) => setRefForm({ ...refForm, education: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">City</label><input value={refForm.city} onChange={(e) => setRefForm({ ...refForm, city: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Occupation</label><input value={refForm.occupation} onChange={(e) => setRefForm({ ...refForm, occupation: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
-              <div><label className="mb-1 block text-xs font-semibold text-slate-700">Job Preference</label><input value={refForm.job_preference} onChange={(e) => setRefForm({ ...refForm, job_preference: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Region</label><input value={refForm.region} onChange={(e) => setRefForm({ ...refForm, region: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
-              <div className="col-span-2"><label className="mb-1 block text-xs font-semibold text-slate-700">Job Opening</label><select value={refForm.job_opening_id} onChange={(e) => setRefForm({ ...refForm, job_opening_id: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="">Team default opening</option>{jobs.map((j) => <option key={j.id} value={j.id}>{j.title} ({j.client_name})</option>)}</select></div>
+              <div><label className="mb-1 block text-xs font-semibold text-slate-700">Job Opening</label><select value={refForm.job_opening_id} onChange={(e) => setRefForm({ ...refForm, job_opening_id: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="">Team default opening</option>{jobs.map((j) => <option key={j.id} value={j.id}>{j.title} ({j.client_name})</option>)}</select></div>
             </div>
             <div><label className="mb-1 block text-xs font-semibold text-slate-700">Note</label><input value={refForm.remark} onChange={(e) => setRefForm({ ...refForm, remark: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
             <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700"><input type="checkbox" checked={refConsent} onChange={(e) => setRefConsent(e.target.checked)} className="mt-0.5" /><span>I confirm the candidate consented to be contacted and referred.</span></label>
@@ -1113,13 +1083,56 @@ export function RecruiterDashboard() {
         </div>
       )}
 
+      {announcements.length > 0 && (() => {
+        const current = announcements[announcements.length - 1];
+        return (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#061020]/70 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-md animate-scale-in overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-slate-900/10">
+              <div className="relative bg-gradient-to-br from-[#0a192f] via-[#1e3a8a] to-[#4f46e5] px-6 pt-6 pb-8">
+                <div className="pointer-events-none absolute -top-10 -right-10 h-32 w-32 rounded-full bg-violet-400/30 blur-2xl" />
+                <div className="pointer-events-none absolute -bottom-12 -left-8 h-32 w-32 rounded-full bg-blue-400/30 blur-2xl" />
+                <div className="relative flex items-start gap-3">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/15 text-white ring-1 ring-white/25 backdrop-blur">
+                    <Megaphone className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 pt-0.5">
+                    <p className="text-[10px] font-bold tracking-[0.14em] text-blue-200 uppercase">
+                      Team Update{current.team_name ? ` • ${current.team_name}` : ''}
+                    </p>
+                    <h3 className="mt-1 font-display text-lg leading-snug font-bold text-white">{current.title}</h3>
+                  </div>
+                </div>
+                <p className="relative mt-3 text-[11px] font-medium text-blue-100/90">
+                  From {current.created_by_name} • {formatRelativeTime(current.created_at)}
+                  {announcements.length > 1 && <span className="ml-2 rounded-full bg-white/15 px-2 py-0.5 text-[10px] font-bold text-white">+{announcements.length - 1} more</span>}
+                </p>
+              </div>
+              <div className="px-6 py-5">
+                <p className="max-h-52 overflow-y-auto whitespace-pre-wrap text-sm leading-relaxed text-slate-700">{current.message}</p>
+                <button
+                  onClick={() => handleAckAnnouncement(current.id)}
+                  className="mt-5 w-full rounded-xl bg-gradient-to-r from-[#0a192f] to-[#4f46e5] px-4 py-2.5 text-sm font-bold text-white shadow-md transition hover:opacity-90 active:scale-[0.99]"
+                >
+                  OK, Got It
+                </button>
+                <p className="mt-2.5 text-center text-[10px] font-medium text-slate-400">Please acknowledge this update to continue</p>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       <FreelancerWatermark name={user?.full_name || ''} userId={user?.id || ''} />
 
       <LeadDetailDrawer
         leadId={selectedLeadId}
         userRole="recruiter"
         jobs={jobs}
-        onClose={() => setSelectedLeadId(null)}
+        onClose={() => {
+          setSelectedLeadId(null);
+          setDrawerFocus(null);
+        }}
+        focusSection={drawerFocus}
         onUpdated={loadAll}
         revealedPhone={revealedContact?.leadId === selectedLeadId ? revealedContact.phone : null}
         revealedEmail={revealedContact?.leadId === selectedLeadId ? revealedContact.email : null}

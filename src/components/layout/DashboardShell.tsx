@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bell,
   Search,
@@ -61,6 +61,27 @@ export function DashboardShell({
   const [mobileOpen, setMobileOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
+  const notifRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!notifOpen) return;
+    const handleOutside = (event: MouseEvent | TouchEvent) => {
+      if (notifRef.current && !notifRef.current.contains(event.target as Node)) {
+        setNotifOpen(false);
+      }
+    };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setNotifOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [notifOpen]);
 
   const [compact, setCompact] = useState(() => localStorage.getItem('nt-density') === 'compact');
   const [welcomeHidden, setWelcomeHidden] = useState(() => localStorage.getItem('nt-welcome-hidden') === '1');
@@ -124,11 +145,11 @@ export function DashboardShell({
       <div className="relative flex h-16 items-center justify-between border-b border-white/10 px-4">
         <div className="flex items-center gap-2.5 overflow-hidden">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-500 via-indigo-600 to-violet-600 font-display text-sm font-extrabold text-white shadow-lg shadow-indigo-950/50 ring-1 ring-white/20">
-            NT
+            RQ
           </div>
           {!collapsed && (
             <div className="min-w-0">
-              <p className="truncate font-display text-sm font-bold text-white">Neuro Transformers</p>
+              <p className="truncate font-display text-sm font-bold text-white">REQRA</p>
               <p className="truncate text-[10px] font-medium tracking-wider text-blue-300 uppercase">
                 Recruitment Portal
               </p>
@@ -280,7 +301,7 @@ export function DashboardShell({
             </div>
 
             {/* Notification Bell */}
-            <div className="relative">
+            <div ref={notifRef} className="relative">
               <button
                 onClick={() => setNotifOpen((o) => !o)}
                 className="relative rounded-lg border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-50"

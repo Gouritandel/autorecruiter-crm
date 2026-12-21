@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { db } from './db';
 
-const TOKEN_SECRET = process.env.PORTAL_JWT_SECRET || 'arc-portal-local-signing-key-2026-autorecruiter';
+const TOKEN_SECRET = process.env.PORTAL_JWT_SECRET || 'arc-portal-local-signing-key-2026-reqra';
 const TOKEN_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours server-side hard TTL
 
 export interface AuthenticatedUser {
@@ -13,6 +13,7 @@ export interface AuthenticatedUser {
   role: 'admin' | 'team_lead' | 'recruiter';
   team_id: string | null;
   languages: string[];
+  region: string;
   daily_target: number;
   weekly_target: number;
   monthly_target: number;
@@ -88,10 +89,11 @@ export function mapProfileRow(row: Record<string, unknown>): AuthenticatedUser {
     role: row.role as AuthenticatedUser['role'],
     team_id: row.team_id ? String(row.team_id) : null,
     languages: langs,
-    daily_target: Number(row.daily_target || 10),
-    weekly_target: Number(row.weekly_target || 50),
-    monthly_target: Number(row.monthly_target || 200),
-    notice_period_days: Number(row.notice_period_days || 30),
+    region: String(row.region || ''),
+    daily_target: row.role === 'recruiter' ? Number(row.daily_target || 10) : 0,
+    weekly_target: row.role === 'recruiter' ? Number(row.weekly_target || 50) : 0,
+    monthly_target: row.role === 'recruiter' ? Number(row.monthly_target || 200) : 0,
+    notice_period_days: 0,
     notice_start_date: String(row.notice_start_date || row.created_at || new Date().toISOString()),
     is_active: Boolean(row.is_active),
     can_export_data: Boolean(row.can_export_data),
@@ -117,7 +119,14 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
     res.status(403).json({ error: 'Account is deactivated or unavailable' });
     return;
   }
-  db.prepare('UPDATE profiles SET last_active_at = ? WHERE id = ?').run(new Date().toISOString(), decoded.sub);
+  const activeNow = new Date().toISOString();
+  db.prepare('UPDATE profiles SET last_active_at = ? WHERE id = ?').run(activeNow, decoded.sub);
+  if (row.role === 'recruiter') {
+    db.prepare("UPDATE freelancer_work_sessions SET last_seen_at = ? WHERE recruiter_id = ? AND status = 'active'").run(
+      activeNow,
+      decoded.sub
+    );
+  }
   req.user = mapProfileRow(row);
   next();
 }

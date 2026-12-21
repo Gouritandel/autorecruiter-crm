@@ -33,7 +33,11 @@ export function maskPhoneNumber(phone: string): string {
 
 export function formatRelativeTime(iso: string | null | undefined): string {
   if (!iso) return '—';
-  const date = new Date(iso);
+  // SQLite datetime('now') emits UTC as "YYYY-MM-DD HH:MM:SS" without timezone info
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(iso)
+    ? `${iso.replace(' ', 'T')}Z`
+    : iso;
+  const date = new Date(normalized);
   if (Number.isNaN(date.getTime())) return '—';
   const diffMs = Date.now() - date.getTime();
   const diffMins = Math.floor(diffMs / 60000);

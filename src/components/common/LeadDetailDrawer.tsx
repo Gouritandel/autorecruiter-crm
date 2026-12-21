@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   PhoneCall,
@@ -31,9 +31,10 @@ interface LeadDetailDrawerProps {
   onRevealContact?: () => void;
   onHideContact?: () => void;
   contactBusy?: boolean;
+  focusSection?: 'followup' | null;
 }
 
-export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, revealedPhone, revealedEmail, onRevealContact, onHideContact, contactBusy }: LeadDetailDrawerProps) {
+export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, revealedPhone, revealedEmail, onRevealContact, onHideContact, contactBusy, focusSection }: LeadDetailDrawerProps) {
   const [details, setDetails] = useState<LeadDetailsResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState<LeadStatus>('New Lead');
@@ -55,6 +56,7 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
   const [saving, setSaving] = useState(false);
   const [callBanner, setCallBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const didFocusFollowUp = useRef(false);
 
   useEffect(() => {
     if (!leadId) return;
@@ -82,7 +84,7 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
         setInterviewStatus(res.lead.interview_status || '');
         setJobOpeningId(res.lead.job_opening_id || '');
         setRemark('');
-        setFollowUpAt('');
+        setFollowUpAt(res.lead.next_follow_up_at ? String(res.lead.next_follow_up_at).slice(0, 16) : '');
       })
       .catch((err) => {
         if (active) setError((err as Error).message);
@@ -94,6 +96,18 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
       active = false;
     };
   }, [leadId]);
+
+  useEffect(() => {
+    if (!leadId) {
+      didFocusFollowUp.current = false;
+      return;
+    }
+    if (focusSection !== 'followup' || loading || !details || didFocusFollowUp.current) return;
+    didFocusFollowUp.current = true;
+    const el = document.getElementById('lead-follow-up-at');
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    (el as HTMLInputElement | null)?.focus({ preventScroll: true });
+  }, [leadId, focusSection, loading, details]);
 
   if (!leadId) return null;
 
@@ -178,8 +192,8 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
   })();
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-[#061020]/50 backdrop-blur-xs animate-fade-in" onClick={onClose}>
-      <div className="flex h-full w-full max-w-xl animate-slide-in-right flex-col bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex items-center justify-end bg-[#061020]/50 p-3 backdrop-blur-xs animate-fade-in sm:p-5" onClick={onClose}>
+      <div className="flex h-auto max-h-full w-full max-w-xl animate-slide-in-right flex-col overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-slate-900/10" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-slate-200 bg-[#0a192f] px-6 py-4 text-white">
           <div>
             <p className="text-[11px] font-semibold tracking-wider text-blue-300 uppercase">
@@ -208,7 +222,7 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
               {isRecruiter && (
                 <div className="flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800">
                   <ShieldAlert className="h-4 w-4 shrink-0" />
-                  <span>Protected PII mode: bulk copying and exporting are disabled. Use Click-to-Call to dial.</span>
+                  <span>Protected PII mode: bulk copying and exporting are disabled. Reveal a contact to call manually.</span>
                 </div>
               )}
 
@@ -274,14 +288,16 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
                       </p>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleClickToCall}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700"
-                  >
-                    <PhoneCall className="h-3.5 w-3.5" />
-                    Click-to-Call
-                  </button>
+                  {!isRecruiter && (
+                    <button
+                      type="button"
+                      onClick={handleClickToCall}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700"
+                    >
+                      <PhoneCall className="h-3.5 w-3.5" />
+                      Click-to-Call
+                    </button>
+                  )}
                 </div>
 
                 <div className="mt-3 flex flex-wrap gap-2 text-[11px]">
@@ -331,6 +347,7 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
               </div>
 
               {/* Relevant Job Openings */}
+              {!isRecruiter && (
               <div>
                 <h5 className="mb-2 flex items-center gap-1.5 text-xs font-bold tracking-wide text-slate-600 uppercase">
                   <Briefcase className="h-3.5 w-3.5" />
@@ -362,15 +379,22 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
                   )}
                 </div>
               </div>
+              )}
 
               {/* Update Slot, Status, Mandatory Reason & Follow-up Form */}
+              {isRecruiter && !details.lead.assigned_to && Number(details.lead.is_shared_pool) === 1 ? (
+                <div className="rounded-xl border border-violet-200 bg-violet-50 p-4 text-xs text-violet-800">
+                  This lead is still in the Shared Lead Pool. Claim it exclusively from the Shared Lead Pool tab before updating status or scheduling follow-ups.
+                </div>
+              ) : (
               <form onSubmit={handleSaveUpdate} className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
                 <h5 className="flex items-center gap-1.5 text-xs font-bold tracking-wide text-[#0a192f] uppercase">
                   <MessageSquarePlus className="h-3.5 w-3.5 text-blue-600" />
-                  Classify Slot, Log Call & Update Status
+                  {isRecruiter ? 'Update Status & Follow-up' : 'Classify Slot, Log Call & Update Status'}
                 </h5>
 
                 {/* 3-Slot Selector */}
+                {!isRecruiter && (
                 <div>
                   <label className="mb-1.5 block text-xs font-semibold text-slate-700">Candidate Data Slot</label>
                   <div className={`grid grid-cols-1 gap-2 ${isRecruiter ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
@@ -420,8 +444,10 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
                     )}
                   </div>
                 </div>
+                )}
 
                 {/* Interested / Pending / Rejected classification */}
+                {!isRecruiter && (
                 <div>
                   <label className="mb-1.5 block text-xs font-semibold text-slate-700">Candidate Classification</label>
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -452,6 +478,7 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
                     ))}
                   </div>
                 </div>
+                )}
 
                 {(classification === 'rejected' || status === 'Rejected') && (
                   <div className="rounded-lg border border-rose-300 bg-rose-50/60 p-3">
@@ -501,6 +528,7 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
                   <div>
                     <label className="mb-1 block text-xs font-semibold text-slate-700">Schedule Follow-up</label>
                     <input
+                      id="lead-follow-up-at"
                       type="datetime-local"
                       value={followUpAt}
                       onChange={(e) => setFollowUpAt(e.target.value)}
@@ -509,6 +537,7 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
                   </div>
                 </div>
 
+                {!isRecruiter && (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <label className="mb-1 block text-xs font-semibold text-slate-700">Client Job Opening</label>
@@ -559,7 +588,9 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
                     Incentive retention is configured by Admin (default 60 days). Regular ₹500, shared pool ₹700, self-referral ₹1,000, cross-team referral split 30/70.
                   </div>
                 </div>
+                )}
 
+                {!isRecruiter && (
                 <div className="flex flex-wrap gap-4 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2">
                   <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
                     <input type="checkbox" checked={consentGiven} onChange={(e) => setConsentGiven(e.target.checked)} /> Consent to contact
@@ -568,6 +599,30 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
                     <input type="checkbox" checked={doNotContact} onChange={(e) => setDoNotContact(e.target.checked)} /> Do Not Contact
                   </label>
                 </div>
+                )}
+
+                {isRecruiter && (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">Schedule Interview</label>
+                    <input type="datetime-local" value={interviewAt} onChange={(e) => setInterviewAt(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">Interview Status</label>
+                    <select value={interviewStatus} onChange={(e) => setInterviewStatus(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none">
+                      <option value="">— None —</option>
+                      <option value="Scheduled">Scheduled</option>
+                      <option value="Completed">Completed</option>
+                      <option value="Cancelled">Cancelled</option>
+                      <option value="No Show">No Show</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">Interview Note</label>
+                    <input value={interviewNote} onChange={(e) => setInterviewNote(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none" />
+                  </div>
+                </div>
+                )}
 
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">Call Remarks</label>
@@ -586,10 +641,11 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
                     disabled={saving}
                     className="rounded-lg bg-[#0a192f] px-4 py-2 text-xs font-semibold text-white hover:bg-[#112240] disabled:opacity-60"
                   >
-                    {saving ? 'Saving...' : 'Save Slot, Status & Remark'}
+                    {saving ? 'Saving...' : isRecruiter ? 'Save Update' : 'Save Slot, Status & Remark'}
                   </button>
                 </div>
               </form>
+              )}
 
               {/* Status Change History Timeline */}
               <div>

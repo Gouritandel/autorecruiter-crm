@@ -7,7 +7,7 @@ if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
-const DB_PATH = path.join(DATA_DIR, 'autorecruiter_crm.sqlite');
+const DB_PATH = path.join(DATA_DIR, 'reqra.sqlite');
 
 export const db = new DatabaseSync(DB_PATH);
 
@@ -68,6 +68,7 @@ db.exec(`
     role TEXT NOT NULL CHECK (role IN ('admin', 'team_lead', 'recruiter')),
     team_id TEXT NULL REFERENCES teams(id) ON DELETE SET NULL,
     languages TEXT NOT NULL DEFAULT '[]',
+    region TEXT NOT NULL DEFAULT '',
     daily_target INTEGER NOT NULL DEFAULT 10,
     weekly_target INTEGER NOT NULL DEFAULT 50,
     monthly_target INTEGER NOT NULL DEFAULT 200,
@@ -305,6 +306,23 @@ db.exec(`
     UNIQUE(recruiter_id, login_date)
   );
 
+  CREATE TABLE IF NOT EXISTS announcements (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    team_id TEXT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    created_by TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    created_by_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS announcement_acks (
+    announcement_id TEXT NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    acked_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (announcement_id, user_id)
+  );
+
   CREATE TABLE IF NOT EXISTS lead_transfers (
     id TEXT PRIMARY KEY,
     lead_id TEXT NOT NULL REFERENCES candidate_leads(id) ON DELETE CASCADE,
@@ -319,6 +337,24 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+
+  CREATE TABLE IF NOT EXISTS freelancer_work_sessions (
+    id TEXT PRIMARY KEY,
+    recruiter_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    team_id TEXT NULL REFERENCES teams(id) ON DELETE SET NULL,
+    work_date TEXT NOT NULL,
+    login_at TEXT NOT NULL,
+    logout_at TEXT NULL,
+    last_seen_at TEXT NOT NULL,
+    duration_seconds INTEGER NOT NULL DEFAULT 0,
+    logout_reason TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_work_sessions_recruiter ON freelancer_work_sessions(recruiter_id, login_at);
+  CREATE INDEX IF NOT EXISTS idx_work_sessions_team ON freelancer_work_sessions(team_id, login_at);
+  CREATE INDEX IF NOT EXISTS idx_work_sessions_date ON freelancer_work_sessions(work_date);
 `);
 
 // Safe incremental column migrations in case an older SQLite DB exists
@@ -369,6 +405,9 @@ ensureColumn('candidate_leads', 'interview_at', 'TEXT NULL');
 ensureColumn('candidate_leads', 'interview_note', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('candidate_leads', 'interview_status', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('candidate_leads', 'email', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('announcements', 'audience', "TEXT NOT NULL DEFAULT 'all'");
+ensureColumn('announcements', 'created_by_role', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('announcements', 'is_active', 'INTEGER NOT NULL DEFAULT 1');
 
 const DEFAULT_SETTINGS: Record<string, string> = {
   batch_size: '5',
@@ -439,6 +478,11 @@ function rebuildEarningsTableIfNeeded(): void {
 }
 
 rebuildEarningsTableIfNeeded();
+
+const profileColumns = db.prepare('PRAGMA table_info(profiles)').all() as Array<{ name: string }>;
+if (!profileColumns.some((c) => c.name === 'region')) {
+  db.exec("ALTER TABLE profiles ADD COLUMN region TEXT NOT NULL DEFAULT ''");
+}
 
 export function getSetting(key: string, fallback = ''): string {
   const row = db.prepare('SELECT value FROM portal_settings WHERE key = ?').get(key) as { value: string } | undefined;

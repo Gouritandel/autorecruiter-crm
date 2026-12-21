@@ -38,19 +38,19 @@ const VALUE_TINT: Record<string, string> = {
 
 export function KpiCard({ label, value, subtitle, icon: Icon, accent = 'navy', progress }: KpiCardProps) {
   return (
-    <div className="group rounded-xl border border-slate-200/80 bg-white p-5 shadow-xs transition-all duration-300 hover:-translate-y-1 hover:border-blue-200 hover:shadow-xl hover:shadow-indigo-950/5">
+    <div className="group rounded-xl border border-slate-200/80 bg-white p-4 shadow-xs transition-all duration-300 hover:-translate-y-1 hover:border-blue-200 hover:shadow-xl hover:shadow-indigo-950/5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">{label}</p>
-          <p className={`mt-2 font-display text-2xl font-extrabold tracking-tight ${VALUE_TINT[accent]}`}>{value}</p>
-          {subtitle && <p className="mt-1 truncate text-xs text-slate-500">{subtitle}</p>}
+          <p className={`mt-1.5 font-display text-xl font-extrabold tracking-tight ${VALUE_TINT[accent]}`}>{value}</p>
+          {subtitle && <p className="mt-0.5 truncate text-xs text-slate-500">{subtitle}</p>}
         </div>
-        <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl transition-transform duration-300 group-hover:scale-110 group-hover:rotate-3 ${ACCENT_MAP[accent]}`}>
-          <Icon className="h-5 w-5" />
+        <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-transform duration-300 group-hover:scale-110 group-hover:rotate-3 ${ACCENT_MAP[accent]}`}>
+          <Icon className="h-4 w-4" />
         </div>
       </div>
       {typeof progress === 'number' && (
-        <div className="mt-4">
+        <div className="mt-3">
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
             <div
               className={`h-full rounded-full transition-all duration-700 ${BAR_MAP[accent]}`}
