@@ -1536,9 +1536,25 @@ export function TeamLeadDashboard() {
                     <p className="font-bold text-[#0a192f]">{r.full_name}</p>
                     <p className="text-[11px] text-slate-500">
                       {r.email} • {r.languages.join(', ')}
+                      {r.region ? ` • ${r.region}` : ''}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
+                    <label className="text-[11px] text-slate-500">Region:</label>
+                    <input
+                      type="text"
+                      defaultValue={r.region || ''}
+                      placeholder="e.g. Maharashtra"
+                      onBlur={async (e) => {
+                        const val = e.target.value.trim();
+                        if (val !== (r.region || '')) {
+                          await portalApi.updateUser(r.id, { region: val });
+                          showToast(`Updated region for ${r.full_name} to ${val || '—'}`);
+                          loadAll();
+                        }
+                      }}
+                      className="w-28 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-semibold"
+                    />
                     <label className="text-[11px] text-slate-500">Leads/Day:</label>
                     <input
                       type="number"

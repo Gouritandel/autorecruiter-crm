@@ -103,6 +103,7 @@ export function AdminDashboard() {
     daily_lead_limit: '10',
     retention_days: '60',
     pending_pool_days: '2',
+    stale_pool_days: '3',
     incentives_enabled: 'true',
     regular_incentive: '500',
     shared_pool_incentive: '700',
@@ -146,6 +147,7 @@ export function AdminDashboard() {
     role: 'recruiter' as UserRole,
     team_id: '',
     languages: ['English', 'Hindi'] as string[],
+    region: '',
     daily_target: 10,
   });
 
@@ -194,6 +196,7 @@ export function AdminDashboard() {
       daily_lead_limit: String(st.daily_lead_limit ?? 10),
       retention_days: String(st.retention_days ?? 60),
       pending_pool_days: String(st.pending_pool_days ?? 2),
+      stale_pool_days: String(st.stale_pool_days ?? 3),
       incentives_enabled: String(st.incentives_enabled ?? 'true'),
       regular_incentive: String(st.regular_incentive ?? 500),
       shared_pool_incentive: String(st.shared_pool_incentive ?? 700),
@@ -251,6 +254,7 @@ export function AdminDashboard() {
       role: 'recruiter',
       team_id: teams[0]?.id || '',
       languages: ['English', 'Hindi'],
+      region: '',
       daily_target: 10,
     });
     setUserModalOpen(true);
@@ -266,6 +270,7 @@ export function AdminDashboard() {
       role: u.role,
       team_id: u.team_id || '',
       languages: u.languages,
+      region: u.region || '',
       daily_target: u.daily_target,
     });
     setUserModalOpen(true);
@@ -285,6 +290,7 @@ export function AdminDashboard() {
       : {
           team_id: userForm.team_id || null,
           languages: userForm.languages,
+          region: userForm.region.trim(),
           daily_target: isTeamLead ? 0 : Number(userForm.daily_target),
           notice_period_days: 0,
         };
@@ -361,6 +367,7 @@ export function AdminDashboard() {
       daily_lead_limit: settingsForm.daily_lead_limit,
       retention_days: settingsForm.retention_days,
       pending_pool_days: settingsForm.pending_pool_days,
+      stale_pool_days: settingsForm.stale_pool_days,
       incentives_enabled: settingsForm.incentives_enabled,
       regular_incentive: settingsForm.regular_incentive,
       shared_pool_incentive: settingsForm.shared_pool_incentive,
@@ -884,6 +891,10 @@ export function AdminDashboard() {
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">Pending → Pool Days</label>
                 <input type="number" min={0} max={30} value={settingsForm.pending_pool_days} onChange={(e) => setSettingsForm({ ...settingsForm, pending_pool_days: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">No Response → Pool Days</label>
+                <input type="number" min={1} max={30} value={settingsForm.stale_pool_days} onChange={(e) => setSettingsForm({ ...settingsForm, stale_pool_days: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
               </div>
             </div>
             <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700">
@@ -1484,16 +1495,28 @@ export function AdminDashboard() {
             {userForm.role !== 'admin' && (
               <>
                 {userForm.role === 'recruiter' && (
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-slate-700">Daily Lead Quota</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={userForm.daily_target}
-                      onChange={(e) => setUserForm({ ...userForm, daily_target: Number(e.target.value) })}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                    />
-                  </div>
+                  <>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700">Region / State</label>
+                      <input
+                        value={userForm.region}
+                        onChange={(e) => setUserForm({ ...userForm, region: e.target.value })}
+                        placeholder="e.g. Maharashtra, Delhi NCR, Karnataka"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                      />
+                      <p className="mt-1 text-[10px] text-slate-400">Auto-distribution prefers freelancers whose region matches the lead's region.</p>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700">Daily Lead Quota</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={userForm.daily_target}
+                        onChange={(e) => setUserForm({ ...userForm, daily_target: Number(e.target.value) })}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                      />
+                    </div>
+                  </>
                 )}
 
                 <div>

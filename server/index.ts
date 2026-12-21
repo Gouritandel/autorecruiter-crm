@@ -299,23 +299,50 @@ function approvedExtraToday(userId: string): number {
   return Number(row?.total || 0);
 }
 
+const BASE_LEAD_SLOTS = 2;
+
+function approvedLeadRequestCount(userId: string): number {
+  const row = db
+    .prepare("SELECT COUNT(*) as cnt FROM lead_requests WHERE freelancer_id = ? AND status IN ('approved', 'fulfilled')")
+    .get(userId) as { cnt: number } | undefined;
+  return Number(row?.cnt || 0);
+}
+
+function leadSlotCapacity(userId: string): number {
+  return (BASE_LEAD_SLOTS + approvedLeadRequestCount(userId)) * batchSize();
+}
+
+function assignedLeadSlotCount(userId: string): number {
+  const row = db
+    .prepare("SELECT COUNT(*) as cnt FROM candidate_leads WHERE assigned_to = ? AND COALESCE(lead_kind, 'team') != 'shared_pool'")
+    .get(userId) as { cnt: number } | undefined;
+  return Number(row?.cnt || 0);
+}
+
 function pickUnassignedLeadsForFreelancer(userId: string, limit: number): Array<Record<string, unknown>> {
-  const user = db.prepare('SELECT team_id, languages FROM profiles WHERE id = ?').get(userId) as
-    | { team_id: string | null; languages: string }
+  const user = db.prepare('SELECT team_id, languages, region FROM profiles WHERE id = ?').get(userId) as
+    | { team_id: string | null; languages: string; region: string }
     | undefined;
   if (!user?.team_id) return [];
   const langs = parseJsonArray(user.languages).map((l) => l.trim().toLowerCase());
   const langPlaceholders = langs.map(() => '?').join(',');
   const langClause = langs.length > 0 ? `AND lower(trim(preferred_language)) IN (${langPlaceholders})` : '';
+  const userRegion = String(user.region || '').trim().toLowerCase();
+  const regionOrder = userRegion
+    ? `ORDER BY CASE WHEN lower(trim(region)) = ? THEN 0 ELSE 1 END, CASE WHEN classification = 'pending' THEN 0 ELSE 1 END, created_at ASC`
+    : `ORDER BY CASE WHEN classification = 'pending' THEN 0 ELSE 1 END, created_at ASC`;
+  const params: Array<string | number> = [...langs];
+  if (userRegion) params.push(userRegion);
+  params.push(limit);
   return db
     .prepare(`
       SELECT * FROM candidate_leads
       WHERE team_id = ? AND assigned_to IS NULL AND COALESCE(is_shared_pool, 0) = 0 AND COALESCE(do_not_contact, 0) = 0
         ${langClause}
-      ORDER BY CASE WHEN classification = 'pending' THEN 0 ELSE 1 END, created_at ASC
+      ${regionOrder}
       LIMIT ?
     `)
-    .all(user.team_id, ...langs, limit) as Array<Record<string, unknown>>;
+    .all(user.team_id, ...params) as Array<Record<string, unknown>>;
 }
 
 function assignLeadsToFreelancer(userId: string, count: number, bypassDailyCap = false): number {
@@ -522,6 +549,7 @@ function runAutomation(): void {
         batch_number = 0,
         batch_unlocked = 0,
         pool_claimed_at = NULL,
+        last_remark = ?,
         updated_at = datetime('now')
     WHERE id = ?
   `);
@@ -532,14 +560,67 @@ function runAutomation(): void {
 
   for (const lead of stalePending) {
     if (workingDaysBetween(String(lead.pending_since || ''), new Date().toISOString()) < pendingDays) continue;
-    moveStmt.run(String(lead.id));
+    const pendingNote = `Moved to shared lead pool after ${pendingDays} working days without conversion`;
+    moveStmt.run(pendingNote, String(lead.id));
     if (lead.assigned_to) recomputeFreelancerBatches(String(lead.assigned_to));
     histStmt.run(
       crypto.randomUUID(),
       String(lead.id),
       'Pending',
       'Shared Pool',
-      `Moved to shared lead pool after ${pendingDays} working days without conversion`
+      pendingNote
+    );
+  }
+
+  const staleDays = Math.max(1, Math.round(numericSetting('stale_pool_days', 3)));
+  const nowIso = new Date().toISOString();
+  const keepStatuses = new Set(['Interview Scheduled', 'Selected', 'Offer Released', 'Joined', 'Rejected', 'Not Interested']);
+  const staleCandidates = db
+    .prepare(`
+      SELECT id, status, assigned_to, last_contacted_at, next_follow_up_at, interview_at, assigned_at, updated_at
+      FROM candidate_leads
+      WHERE assigned_to IS NOT NULL
+        AND COALESCE(is_shared_pool, 0) = 0
+        AND COALESCE(lead_kind, 'team') != 'shared_pool'
+        AND COALESCE(do_not_contact, 0) = 0
+    `)
+    .all() as Array<Record<string, unknown>>;
+
+  const staleMoveStmt = db.prepare(`
+    UPDATE candidate_leads
+    SET is_shared_pool = 1,
+        origin_team_id = COALESCE(origin_team_id, team_id),
+        origin_client_id = COALESCE(origin_client_id, client_id),
+        assigned_to = NULL,
+        assigned_at = NULL,
+        batch_number = 0,
+        batch_unlocked = 0,
+        pool_claimed_at = NULL,
+        last_remark = ?,
+        updated_at = datetime('now')
+    WHERE id = ?
+  `);
+
+  for (const lead of staleCandidates) {
+    const status = String(lead.status || '');
+    if (keepStatuses.has(status)) continue;
+    const followUpAt = lead.next_follow_up_at ? new Date(String(lead.next_follow_up_at)) : null;
+    if (followUpAt && !Number.isNaN(followUpAt.getTime()) && followUpAt.getTime() > Date.now()) continue;
+    const stamps = [lead.last_contacted_at, lead.updated_at, lead.interview_at, lead.assigned_at]
+      .map((v) => (v ? new Date(String(v)).getTime() : NaN))
+      .filter((t) => Number.isFinite(t));
+    if (!stamps.length) continue;
+    const lastActivityIso = new Date(Math.max(...stamps)).toISOString();
+    if (workingDaysBetween(lastActivityIso, nowIso) < staleDays) continue;
+    const note = `Returned to shared pool: no response or updates for ${staleDays}+ days (last status: ${status || 'New Lead'}, last activity ${lastActivityIso.slice(0, 10)})`;
+    staleMoveStmt.run(note, String(lead.id));
+    if (lead.assigned_to) recomputeFreelancerBatches(String(lead.assigned_to));
+    histStmt.run(
+      crypto.randomUUID(),
+      String(lead.id),
+      status || 'New Lead',
+      'Shared Pool',
+      note
     );
   }
 
@@ -1134,6 +1215,7 @@ app.post('/api/users', requireAuth, requireRole('admin'), (req: AuthenticatedReq
     role,
     team_id,
     languages,
+    region,
     daily_target,
     weekly_target,
     monthly_target,
@@ -1161,8 +1243,8 @@ app.post('/api/users', requireAuth, requireRole('admin'), (req: AuthenticatedReq
   const noticeStart = notice_start_date ? String(notice_start_date) : new Date().toISOString();
 
   db.prepare(`
-    INSERT INTO profiles (id, full_name, email, password_hash, phone, role, team_id, languages, daily_target, weekly_target, monthly_target, notice_period_days, notice_start_date, is_active)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    INSERT INTO profiles (id, full_name, email, password_hash, phone, role, team_id, languages, region, daily_target, weekly_target, monthly_target, notice_period_days, notice_start_date, is_active)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
   `).run(
     id,
     String(full_name).trim(),
@@ -1172,6 +1254,7 @@ app.post('/api/users', requireAuth, requireRole('admin'), (req: AuthenticatedReq
     role,
     team_id || null,
     JSON.stringify(Array.isArray(languages) ? languages : []),
+    String(region || '').trim(),
     daily,
     Number(weekly_target ?? daily * 5),
     Number(monthly_target ?? daily * 20),
@@ -1210,6 +1293,7 @@ app.patch('/api/users/:id', requireAuth, requireRole('admin', 'team_lead'), (req
   const role = u.role === 'admin' && body.role ? String(body.role) : String(existing.role);
   const teamId = u.role === 'admin' && body.team_id !== undefined ? body.team_id : existing.team_id;
   const languages = body.languages !== undefined ? JSON.stringify(body.languages) : String(existing.languages);
+  const region = body.region !== undefined ? String(body.region).trim() : String(existing.region || '');
   const dailyTarget = body.daily_target !== undefined ? Number(body.daily_target) : Number(existing.daily_target);
   const weeklyTarget = body.weekly_target !== undefined ? Number(body.weekly_target) : dailyTarget * 5;
   const monthlyTarget = body.monthly_target !== undefined ? Number(body.monthly_target) : dailyTarget * 20;
@@ -1221,12 +1305,12 @@ app.patch('/api/users/:id', requireAuth, requireRole('admin', 'team_lead'), (req
 
   db.prepare(`
     UPDATE profiles
-    SET full_name = ?, phone = ?, role = ?, team_id = ?, languages = ?,
+    SET full_name = ?, phone = ?, role = ?, team_id = ?, languages = ?, region = ?,
         daily_target = ?, weekly_target = ?, monthly_target = ?,
         notice_period_days = ?, notice_start_date = ?, is_active = ?,
         password_hash = ?, updated_at = datetime('now')
     WHERE id = ?
-  `).run(fullName, phone, role, teamId, languages, dailyTarget, weeklyTarget, monthlyTarget, noticeDays, noticeStartDate, isActive, passwordHash, targetId);
+  `).run(fullName, phone, role, teamId, languages, region, dailyTarget, weeklyTarget, monthlyTarget, noticeDays, noticeStartDate, isActive, passwordHash, targetId);
 
   if (role === 'team_lead' && teamId) {
     db.prepare('UPDATE teams SET lead_id = ? WHERE id = ?').run(targetId, String(teamId));
@@ -1735,6 +1819,8 @@ app.get('/api/freelancer/workspace', requireAuth, requireRole('recruiter'), (req
   const leads = db
     .prepare(`${LEAD_SELECT_SQL} WHERE cl.assigned_to = ? AND COALESCE(cl.lead_kind, 'team') != 'shared_pool' ORDER BY cl.batch_number ASC, COALESCE(cl.assigned_at, cl.created_at) ASC`)
     .all(u.id) as Array<Record<string, unknown>>;
+  const slotCapacity = leadSlotCapacity(u.id);
+  const visibleLeads = leads.slice(0, slotCapacity);
   const poolLeads = db
     .prepare(`${LEAD_SELECT_SQL} WHERE cl.assigned_to = ? AND cl.lead_kind = 'shared_pool' ORDER BY cl.pool_claimed_at DESC`)
     .all(u.id) as Array<Record<string, unknown>>;
@@ -1743,7 +1829,7 @@ app.get('/api/freelancer/workspace', requireAuth, requireRole('recruiter'), (req
     .get(u.id) as Record<string, unknown> | undefined;
 
   const batchMap = new Map<number, { batch_number: number; total: number; processed: number; unlocked: boolean }>();
-  for (const row of leads) {
+  for (const row of visibleLeads) {
     const b = Number(row.batch_number || 0);
     if (!batchMap.has(b)) batchMap.set(b, { batch_number: b, total: 0, processed: 0, unlocked: Boolean(row.batch_unlocked) });
     const item = batchMap.get(b)!;
@@ -1752,8 +1838,9 @@ app.get('/api/freelancer/workspace', requireAuth, requireRole('recruiter'), (req
   }
 
   res.json({
-    leads: leads.map((r) => maskLeadContact(enrichLeadRow(r))),
+    leads: visibleLeads.map((r) => maskLeadContact(enrichLeadRow(r))),
     poolLeads: poolLeads.map((r) => maskLeadContact(enrichLeadRow(r))),
+    slots: { used: visibleLeads.length, capacity: slotCapacity, hidden: leads.length - visibleLeads.length },
     dailyUsed: dailyAssignedCount(u.id),
     dailyLimit: dailyLeadLimit(),
     batchSize: batchSize(),
@@ -1964,7 +2051,11 @@ app.patch('/api/lead-requests/:id/decision', requireAuth, requireRole('admin', '
     return;
   }
 
-  const assigned = assignLeadsToFreelancer(String(request.freelancer_id), Number(request.requested_count), true);
+  const freelancerId = String(request.freelancer_id);
+  const requestedCount = Number(request.requested_count);
+  const hiddenCount = Math.max(0, assignedLeadSlotCount(freelancerId) - leadSlotCapacity(freelancerId));
+  const releasedCount = Math.min(hiddenCount, requestedCount);
+  const assigned = releasedCount + assignLeadsToFreelancer(freelancerId, requestedCount - releasedCount, true);
   const finalStatus = assigned > 0 ? 'fulfilled' : 'approved';
   db.prepare(`
     UPDATE lead_requests
@@ -1972,7 +2063,7 @@ app.patch('/api/lead-requests/:id/decision', requireAuth, requireRole('admin', '
     WHERE id = ?
   `).run(finalStatus, u.id, u.full_name, nowIso, assigned, nowIso, id);
   notifyUser(
-    String(request.freelancer_id),
+    freelancerId,
     assigned > 0 ? 'Additional Leads Assigned' : 'Lead Request Approved',
     assigned > 0
       ? `${assigned} additional lead${assigned > 1 ? 's' : ''} assigned by ${u.full_name}.`
@@ -2159,6 +2250,7 @@ app.patch('/api/settings', requireAuth, requireRole('admin'), (req: Authenticate
     'cross_team_origin_percent',
     'cross_team_converting_percent',
     'pending_pool_days',
+    'stale_pool_days',
   ]);
   const body = req.body || {};
   const stmt = db.prepare(`
@@ -2189,7 +2281,8 @@ app.get('/api/leads/:id/details', requireAuth, (req: AuthenticatedRequest, res) 
     return;
   }
 
-  if (u.role === 'recruiter' && String(row.assigned_to || '') !== u.id) {
+  const isOpenPoolLead = Number(row.is_shared_pool || 0) === 1 && !row.assigned_to;
+  if (u.role === 'recruiter' && String(row.assigned_to || '') !== u.id && !isOpenPoolLead) {
     res.status(403).json({ error: 'Access denied: you cannot view another recruiter’s candidate' });
     return;
   }
@@ -2395,14 +2488,15 @@ app.post('/api/leads/distribute', requireAuth, requireRole('admin', 'team_lead')
   const teamRegion = String(teamInfo?.region || '').trim().toLowerCase();
 
   const teamRecruiters = db
-    .prepare("SELECT id, full_name, languages, daily_target FROM profiles WHERE team_id = ? AND role = 'recruiter' AND is_active = 1")
-    .all(teamId) as Array<{ id: string; full_name: string; languages: string; daily_target: number }>;
+    .prepare("SELECT id, full_name, languages, region, daily_target FROM profiles WHERE team_id = ? AND role = 'recruiter' AND is_active = 1")
+    .all(teamId) as Array<{ id: string; full_name: string; languages: string; region: string; daily_target: number }>;
 
   const parsedRecruiters = teamRecruiters.map((r) => ({
     id: r.id,
     full_name: r.full_name,
     languages: parseJsonArray(r.languages),
     lowerLangs: parseJsonArray(r.languages).map((l) => l.trim().toLowerCase()),
+    lowerRegion: String(r.region || '').trim().toLowerCase(),
     dailyQuota: Math.min(Number(r.daily_target || defaultQuota || dailyLeadLimit()), dailyLeadLimit()),
   }));
 
@@ -2488,7 +2582,11 @@ app.post('/api/leads/distribute', requireAuth, requireRole('admin', 'team_lead')
         continue;
       }
 
-      eligible.sort((a, b) => {
+      const leadRegion = String(lead.region || '').trim().toLowerCase();
+      const regionMatched = leadRegion ? eligible.filter((r) => r.lowerRegion === leadRegion) : [];
+      const candidatePool = regionMatched.length > 0 ? regionMatched : eligible;
+
+      candidatePool.sort((a, b) => {
         const ba = batchAssignedCount.get(a.id) || 0;
         const bb = batchAssignedCount.get(b.id) || 0;
         if (ba !== bb) return ba - bb;
@@ -2506,7 +2604,7 @@ app.post('/api/leads/distribute', requireAuth, requireRole('admin', 'team_lead')
         return a.id.localeCompare(b.id);
       });
 
-      const chosen = eligible[0];
+      const chosen = candidatePool[0];
       const info = assignStmt.run(
         chosen.id,
         teamInfo?.client_id || null,
@@ -2755,7 +2853,7 @@ app.patch('/api/leads/:id/status', requireAuth, (req: AuthenticatedRequest, res)
   }
 
   const nowIso = new Date().toISOString();
-  const nextFollowUp = followUpAt ? String(followUpAt) : lead.next_follow_up_at ? String(lead.next_follow_up_at) : null;
+  const nextFollowUp = followUpAt === '' ? null : followUpAt ? String(followUpAt) : lead.next_follow_up_at ? String(lead.next_follow_up_at) : null;
   const nextJobId = jobOpeningId !== undefined ? (jobOpeningId ? String(jobOpeningId) : null) : lead.job_opening_id ? String(lead.job_opening_id) : null;
   const reqVesting = vestingDays !== undefined ? retentionDays() : Number(lead.vesting_days_required || retentionDays());
   const becameProcessed = isLeadProcessed({ ...lead, classification: nextClassification, status });

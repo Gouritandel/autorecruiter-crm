@@ -68,6 +68,7 @@ db.exec(`
     role TEXT NOT NULL CHECK (role IN ('admin', 'team_lead', 'recruiter')),
     team_id TEXT NULL REFERENCES teams(id) ON DELETE SET NULL,
     languages TEXT NOT NULL DEFAULT '[]',
+    region TEXT NOT NULL DEFAULT '',
     daily_target INTEGER NOT NULL DEFAULT 10,
     weekly_target INTEGER NOT NULL DEFAULT 50,
     monthly_target INTEGER NOT NULL DEFAULT 200,
@@ -459,6 +460,11 @@ function rebuildEarningsTableIfNeeded(): void {
 }
 
 rebuildEarningsTableIfNeeded();
+
+const profileColumns = db.prepare('PRAGMA table_info(profiles)').all() as Array<{ name: string }>;
+if (!profileColumns.some((c) => c.name === 'region')) {
+  db.exec("ALTER TABLE profiles ADD COLUMN region TEXT NOT NULL DEFAULT ''");
+}
 
 export function getSetting(key: string, fallback = ''): string {
   const row = db.prepare('SELECT value FROM portal_settings WHERE key = ?').get(key) as { value: string } | undefined;

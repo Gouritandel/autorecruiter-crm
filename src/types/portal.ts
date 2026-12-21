@@ -66,6 +66,7 @@ export interface UserProfile {
   team_id: string | null;
   team_name?: string;
   languages: string[];
+  region?: string;
   daily_target: number;
   weekly_target: number;
   monthly_target: number;
@@ -411,6 +412,7 @@ export interface LeadBatchSummary {
 export interface FreelancerWorkspace {
   leads: CandidateLead[];
   poolLeads: CandidateLead[];
+  slots: { used: number; capacity: number; hidden: number };
   dailyUsed: number;
   dailyLimit: number;
   batchSize: number;
@@ -569,6 +571,7 @@ export interface PortalSettings {
   cross_team_origin_percent: string;
   cross_team_converting_percent: string;
   pending_pool_days: string;
+  stale_pool_days: string;
   [key: string]: string;
 }
 

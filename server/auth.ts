@@ -13,6 +13,7 @@ export interface AuthenticatedUser {
   role: 'admin' | 'team_lead' | 'recruiter';
   team_id: string | null;
   languages: string[];
+  region: string;
   daily_target: number;
   weekly_target: number;
   monthly_target: number;
@@ -88,6 +89,7 @@ export function mapProfileRow(row: Record<string, unknown>): AuthenticatedUser {
     role: row.role as AuthenticatedUser['role'],
     team_id: row.team_id ? String(row.team_id) : null,
     languages: langs,
+    region: String(row.region || ''),
     daily_target: row.role === 'recruiter' ? Number(row.daily_target || 10) : 0,
     weekly_target: row.role === 'recruiter' ? Number(row.weekly_target || 50) : 0,
     monthly_target: row.role === 'recruiter' ? Number(row.monthly_target || 200) : 0,
