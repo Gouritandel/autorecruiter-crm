@@ -1373,7 +1373,9 @@ app.patch('/api/users/:id', requireAuth, requireRole('admin', 'team_lead'), (req
   const fullName = body.full_name !== undefined ? String(body.full_name).trim() : String(existing.full_name);
   const phone = body.phone !== undefined ? String(body.phone) : String(existing.phone || '');
   const role = u.role === 'admin' && body.role ? String(body.role) : String(existing.role);
-  const teamId = u.role === 'admin' && body.team_id !== undefined ? body.team_id : existing.team_id;
+  const teamId = u.role === 'admin' && body.team_id !== undefined
+    ? (body.team_id ? String(body.team_id) : null)
+    : (existing.team_id ? String(existing.team_id) : null);
   const languages = body.languages !== undefined ? JSON.stringify(body.languages) : String(existing.languages);
   const region = body.region !== undefined ? String(body.region).trim() : String(existing.region || '');
   const dailyTarget = body.daily_target !== undefined ? Number(body.daily_target) : Number(existing.daily_target);

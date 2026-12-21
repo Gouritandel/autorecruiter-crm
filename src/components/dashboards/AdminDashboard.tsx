@@ -1847,7 +1847,7 @@ export function AdminDashboard() {
                     <option value="">— No Team / Global —</option>
                     {teams.map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.name}
+                        {t.client_name ? `${t.client_name} — ${t.name}` : t.name}
                       </option>
                     ))}
                   </select>

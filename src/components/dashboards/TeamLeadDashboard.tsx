@@ -1785,6 +1785,7 @@ export function TeamLeadDashboard() {
                     <p className="font-bold text-[#0a192f]">{r.full_name}</p>
                     <p className="text-[11px] text-slate-500">
                       {r.email} • {r.languages.join(', ')}
+                      {r.team_name ? ` • ${r.team_name}` : ''}
                       {r.region ? ` • ${r.region}` : ''}
                     </p>
                   </div>
