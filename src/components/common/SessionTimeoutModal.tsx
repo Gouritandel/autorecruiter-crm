@@ -6,7 +6,7 @@ export function SessionTimeoutModal() {
   if (timeoutWarningSeconds === null) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#061020]/70 p-4 backdrop-blur-xs">
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-[#061020]/70 p-4 backdrop-blur-xs">
       <div className="w-full max-w-sm rounded-2xl border border-amber-200 bg-white p-6 shadow-2xl">
         <div className="flex items-center gap-3">
           <div className="flex h-11 w-11 items-center justify-center rounded-full bg-amber-100 text-amber-700">

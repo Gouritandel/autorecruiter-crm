@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import { db, getSetting, getSettings, normalizePhone } from './db';
@@ -15,7 +18,11 @@ import { seedDemoData } from './seed';
 
 const app = express();
 app.use(cors());
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '20mb' }));
+
+const UPLOADS_DIR = fileURLToPath(new URL('./uploads/', import.meta.url));
+fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+const RESUME_MAX_BYTES = 10 * 1024 * 1024;
 
 const VALID_STATUSES = new Set([
   'New Lead',
@@ -775,6 +782,8 @@ function enrichLeadRow(row: Record<string, unknown>) {
     interview_at: row.interview_at ? String(row.interview_at) : null,
     interview_note: String(row.interview_note || ''),
     interview_status: String(row.interview_status || ''),
+    resume_file: String(row.resume_file || ''),
+    resume_name: String(row.resume_name || ''),
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
   };
@@ -1816,19 +1825,51 @@ app.post('/api/leads/recycle-expired', requireAuth, requireRole('admin', 'team_l
 // Slot 3 Referral Submission by HR Recruiter (₹1,000 conversion payout tier)
 app.post('/api/leads/referral', requireAuth, (req: AuthenticatedRequest, res) => {
   const u = req.user!;
-  const { full_name, phone, email, education, city, preferred_language, occupation, job_preference, region, client_id, job_opening_id, remark, consent_given } = req.body || {};
+  const { full_name, phone, email, education, city, preferred_language, occupation, job_preference, region, client_id, job_opening_id, remark, consent_given, resume_data, resume_name } = req.body || {};
   const cleanName = String(full_name || '').trim();
   const cleanPhone = String(phone || '').trim();
+  const cleanEmail = String(email || '').trim().slice(0, 120);
   const norm = normalizePhone(cleanPhone);
 
   if (!cleanName || norm.length < 7) {
     res.status(400).json({ error: 'Valid candidate name and phone number are required' });
     return;
   }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    res.status(400).json({ error: 'A valid candidate email is required for referrals.' });
+    return;
+  }
   if (consent_given !== true) {
     res.status(400).json({ error: 'Candidate consent is required before submitting a referral.' });
     return;
   }
+
+  // Resume upload (required, max 10 MB)
+  const resumeDataUrl = String(resume_data || '');
+  const resumeMatch = resumeDataUrl.match(/^data:([^;]+);base64,(.+)$/s);
+  if (!resumeMatch) {
+    res.status(400).json({ error: 'Candidate resume upload is required (PDF/DOC/DOCX/JPG/PNG, max 10 MB).' });
+    return;
+  }
+  const resumeMime = resumeMatch[1];
+  const buffer = Buffer.from(resumeMatch[2], 'base64');
+  if (buffer.length === 0 || buffer.length > RESUME_MAX_BYTES) {
+    res.status(400).json({ error: 'Resume must be a file up to 10 MB.' });
+    return;
+  }
+  const extByMime: Record<string, string> = {
+    'application/pdf': 'pdf',
+    'application/msword': 'doc',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+  };
+  const ext = extByMime[resumeMime];
+  if (!ext) {
+    res.status(400).json({ error: 'Resume must be PDF, DOC, DOCX, JPG or PNG.' });
+    return;
+  }
+  const originalName = String(resume_name || `resume.${ext}`).replace(/[^\w.\- ()]/g, '_').slice(0, 120);
 
   const dup = db.prepare('SELECT id, full_name FROM candidate_leads WHERE normalized_phone = ?').get(norm) as
     | { id: string; full_name: string }
@@ -1848,20 +1889,23 @@ app.post('/api/leads/referral', requireAuth, (req: AuthenticatedRequest, res) =>
   const id = crypto.randomUUID();
   const nowIso = new Date().toISOString();
   const expiresIso = new Date(Date.now() + carryoverDays * 24 * 60 * 60 * 1000).toISOString();
+  const storedName = `resume_${id}.${ext}`;
+  fs.writeFileSync(path.join(UPLOADS_DIR, storedName), buffer);
 
   db.prepare(`
     INSERT INTO candidate_leads (
       id, full_name, phone, normalized_phone, email, education, city, preferred_language,
       occupation, job_preference, region, consent_given, status, slot, classification,
       referred_by, team_id, client_id, assigned_to, job_opening_id, lead_kind,
-      source_batch, last_remark, assigned_at, carryover_expires_at, created_by, processed_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'Interested', 'slot3_referral', 'interested', ?, ?, ?, ?, ?, 'self_referral', 'Personal Referral', ?, ?, ?, ?, ?)
+      source_batch, last_remark, assigned_at, carryover_expires_at, created_by, processed_at,
+      resume_file, resume_name
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'Interested', 'slot3_referral', 'interested', ?, ?, ?, ?, ?, 'self_referral', 'Personal Referral', ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     cleanName,
     cleanPhone,
     norm,
-    String(email || '').trim().slice(0, 120),
+    cleanEmail,
     String(education || ''),
     String(city || ''),
     String(preferred_language || 'English'),
@@ -1877,7 +1921,9 @@ app.post('/api/leads/referral', requireAuth, (req: AuthenticatedRequest, res) =>
     nowIso,
     expiresIso,
     u.id,
-    nowIso
+    nowIso,
+    storedName,
+    originalName
   );
   recomputeFreelancerBatches(u.id);
 
@@ -3422,6 +3468,56 @@ app.patch('/api/leads/:id/status', requireAuth, (req: AuthenticatedRequest, res)
   }
 
   res.json({ ok: true });
+});
+
+app.get('/api/leads/:id/resume', requireAuth, (req: AuthenticatedRequest, res) => {
+  const u = req.user!;
+  const leadId = String(req.params.id);
+  const lead = db.prepare('SELECT * FROM candidate_leads WHERE id = ?').get(leadId) as Record<string, unknown> | undefined;
+  if (!lead) {
+    res.status(404).json({ error: 'Candidate lead not found' });
+    return;
+  }
+  const stored = String(lead.resume_file || '');
+  if (!stored) {
+    res.status(404).json({ error: 'No resume uploaded for this candidate' });
+    return;
+  }
+  // Admin: all. Team Lead: own teams. Recruiter: only own assigned leads.
+  if (u.role === 'recruiter' && String(lead.assigned_to || '') !== u.id && String(lead.referred_by || '') !== u.id) {
+    res.status(403).json({ error: 'Access denied' });
+    return;
+  }
+  if (u.role === 'team_lead') {
+    const owned = getLeadTeamIdsForLead(u.id);
+    const assigneeTeam = lead.assigned_to
+      ? (db.prepare('SELECT team_id FROM profiles WHERE id = ?').get(String(lead.assigned_to)) as { team_id: string | null } | undefined)?.team_id
+      : null;
+    const visible =
+      (lead.team_id && owned.includes(String(lead.team_id))) ||
+      (assigneeTeam && owned.includes(String(assigneeTeam)));
+    if (!visible) {
+      res.status(403).json({ error: 'Access denied: lead belongs to another team' });
+      return;
+    }
+  }
+
+  const filePath = path.join(UPLOADS_DIR, path.basename(stored));
+  if (!fs.existsSync(filePath)) {
+    res.status(404).json({ error: 'Resume file is missing on the server' });
+    return;
+  }
+  const ext = path.extname(filePath).slice(1).toLowerCase();
+  const mime =
+    ext === 'pdf' ? 'application/pdf'
+    : ext === 'doc' ? 'application/msword'
+    : ext === 'docx' ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    : ext === 'png' ? 'image/png'
+    : 'image/jpeg';
+  const downloadName = String(lead.resume_name || `resume_${leadId}.${ext}`);
+  res.setHeader('Content-Type', mime);
+  res.setHeader('Content-Disposition', `attachment; filename="${downloadName.replace(/"/g, '')}"`);
+  fs.createReadStream(filePath).pipe(res);
 });
 
 app.post('/api/leads/:id/click-to-call', requireAuth, (req: AuthenticatedRequest, res) => {

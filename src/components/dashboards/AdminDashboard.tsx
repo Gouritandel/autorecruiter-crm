@@ -1317,6 +1317,15 @@ export function AdminDashboard() {
                                   ? 'Rejected'
                                   : 'Pending'}
                             </span>
+                            {l.resume_file && (
+                              <button
+                                onClick={() => portalApi.downloadLeadResume(l.id).catch((err) => showToast((err as Error).message))}
+                                className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-[10px] font-semibold text-blue-700 hover:bg-blue-100"
+                              >
+                                <FileSpreadsheet className="h-3 w-3" />
+                                Resume
+                              </button>
+                            )}
                             {(l.referral_status || 'pending') === 'pending' && (
                               <div className="flex gap-1.5">
                                 <button
@@ -1769,7 +1778,7 @@ export function AdminDashboard() {
 
       {/* Create / Edit User Modal */}
       {userModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#061020]/60 p-4 backdrop-blur-xs" onClick={() => setUserModalOpen(false)}>
+        <div className="fixed inset-0 z-50 flex items-start justify-center bg-[#061020]/60 p-4 backdrop-blur-xs" onClick={() => setUserModalOpen(false)}>
           <form
             onSubmit={handleSaveUser}
             onClick={(e) => e.stopPropagation()}
@@ -1929,7 +1938,7 @@ export function AdminDashboard() {
 
       {/* Create Team Modal (Client-Wise & Role-Wise) */}
       {teamModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#061020]/60 p-4 backdrop-blur-xs" onClick={() => setTeamModalOpen(false)}>
+        <div className="fixed inset-0 z-50 flex items-start justify-center bg-[#061020]/60 p-4 backdrop-blur-xs" onClick={() => setTeamModalOpen(false)}>
           <form
             onSubmit={handleCreateTeam}
             onClick={(e) => e.stopPropagation()}

@@ -9,3 +9,6 @@ server/data/*.sqlite-shm
 server/data/*.sqlite-wal
 server/data/*.db
 .devin/config.local.json
+
+# Uploaded candidate resumes
+server/uploads/

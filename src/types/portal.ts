@@ -158,6 +158,8 @@ export interface CandidateLead {
   interview_at: string | null;
   interview_note: string;
   interview_status: string;
+  resume_file?: string;
+  resume_name?: string;
   call_count?: number;
   created_at: string;
   updated_at: string;

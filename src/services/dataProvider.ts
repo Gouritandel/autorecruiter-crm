@@ -577,7 +577,7 @@ export const portalApi = {
   async submitSlot3Referral(payload: {
     full_name: string;
     phone: string;
-    email?: string;
+    email: string;
     education: string;
     city: string;
     preferred_language: string;
@@ -588,11 +588,35 @@ export const portalApi = {
     job_opening_id?: string | null;
     remark?: string;
     consent_given?: boolean;
+    resume_data?: string;
+    resume_name?: string;
   }): Promise<{ id: string }> {
     return apiFetch<{ id: string }>('/api/leads/referral', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  },
+
+  async downloadLeadResume(leadId: string): Promise<void> {
+    const token = getStoredToken();
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`/api/leads/${leadId}/resume`, { headers });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error((data as { error?: string }).error || `Download failed (${res.status})`);
+    }
+    const blob = await res.blob();
+    const dispo = res.headers.get('Content-Disposition') || '';
+    const match = dispo.match(/filename="?([^";]+)"?/);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = match?.[1] || `resume_${leadId}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   },
 
   async getFreelancerWorkspace(): Promise<FreelancerWorkspace> {

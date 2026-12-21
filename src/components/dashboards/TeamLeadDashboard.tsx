@@ -51,6 +51,7 @@ import { LeadDetailDrawer } from '../common/LeadDetailDrawer';
 import { WorkSessionsPanel } from '../common/WorkSessionsPanel';
 import {
   downloadBlankCandidateTemplate,
+  exportTeamLeadsExcel,
   extractAndCleanCandidateFile,
   type ExtractedSheetResult,
 } from '../../utils/excelUtils';
@@ -1074,6 +1075,15 @@ export function TeamLeadDashboard() {
               >
                 Assign Selected ({selectedIds.length})
               </button>
+              <button
+                type="button"
+                onClick={() => exportTeamLeadsExcel(filteredLeads)}
+                disabled={filteredLeads.length === 0}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-40"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                Export Excel ({filteredLeads.length})
+              </button>
             </div>
           </div>
 
@@ -1474,22 +1484,33 @@ export function TeamLeadDashboard() {
                         ? 'Rejected'
                         : 'Awaiting Approval'}
                   </span>
-                  {(l.referral_status || 'pending') === 'pending' && (
-                    <div className="flex gap-2" onClick={(e) => e.stopPropagation()}>
+                  <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                    {l.resume_file && (
                       <button
-                        onClick={() => handleReferralDecision(l.id, 'approve')}
-                        className="rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                        onClick={() => portalApi.downloadLeadResume(l.id).catch((err) => showToast((err as Error).message))}
+                        className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-3 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
                       >
-                        Approve
+                        <FileSpreadsheet className="h-3 w-3" />
+                        Resume{l.resume_name ? ` (${l.resume_name.split('.').pop()})` : ''}
                       </button>
-                      <button
-                        onClick={() => handleReferralDecision(l.id, 'reject')}
-                        className="rounded-md border border-rose-200 bg-white px-3 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
-                      >
-                        Reject
-                      </button>
-                    </div>
-                  )}
+                    )}
+                    {(l.referral_status || 'pending') === 'pending' && (
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => handleReferralDecision(l.id, 'approve')}
+                          className="rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                        >
+                          Approve
+                        </button>
+                        <button
+                          onClick={() => handleReferralDecision(l.id, 'reject')}
+                          className="rounded-md border border-rose-200 bg-white px-3 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
                 {l.last_remark && (
                   <p className="mt-2 rounded-lg bg-slate-50 p-2 text-[11px] text-slate-600">

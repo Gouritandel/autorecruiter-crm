@@ -173,8 +173,8 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
   })();
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-end bg-[#061020]/50 p-3 backdrop-blur-xs animate-fade-in sm:p-5" onClick={onClose}>
-      <div className="flex h-auto max-h-full w-full max-w-xl animate-slide-in-right flex-col overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-slate-900/10" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[#061020]/50 p-3 backdrop-blur-xs animate-fade-in sm:p-5" onClick={onClose}>
+      <div className="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-slate-900/10" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-slate-200 bg-[#0a192f] px-6 py-4 text-white">
           <div>
             <p className="text-[11px] font-semibold tracking-wider text-blue-300 uppercase">
@@ -313,6 +313,16 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
                     <span className="font-semibold text-[#0a192f]">{details.lead.preferred_language}</span>
                   </div>
                 </div>
+                {!isRecruiter && details.lead.resume_file && (
+                  <button
+                    type="button"
+                    onClick={() => portalApi.downloadLeadResume(details.lead.id).catch((err) => setError((err as Error).message))}
+                    className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                  >
+                    <Briefcase className="h-3.5 w-3.5" />
+                    Download Resume{details.lead.resume_name ? ` (${details.lead.resume_name})` : ''}
+                  </button>
+                )}
               </div>
 
               {/* Relevant Job Openings */}

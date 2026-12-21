@@ -271,6 +271,23 @@ export function downloadBlankCandidateTemplate(): void {
   XLSX.writeFile(wb, 'reqra_candidate_upload_template.xlsx');
 }
 
+export function exportTeamLeadsExcel(leads: CandidateLead[]): void {
+  const ws = XLSX.utils.json_to_sheet(
+    leads.map((l) => ({
+      'Candidate Name': l.full_name,
+      Email: l.email || '—',
+      'Phone Number': l.phone,
+      'Status (set by recruiter)': l.status,
+      Remark: l.last_remark || '—',
+      'Handled By': l.assigned_to_name || 'Unassigned',
+    }))
+  );
+  ws['!cols'] = [{ wch: 24 }, { wch: 28 }, { wch: 16 }, { wch: 18 }, { wch: 50 }, { wch: 20 }];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Team Leads');
+  XLSX.writeFile(wb, `Team_Leads_${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
+
 export function exportAdminRecruitmentExcel(params: {
   periodLabel: string;
   metrics: DashboardMetrics;

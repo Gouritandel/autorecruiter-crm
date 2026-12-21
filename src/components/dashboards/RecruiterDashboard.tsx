@@ -116,6 +116,7 @@ export function RecruiterDashboard() {
   const [refModalOpen, setRefModalOpen] = useState(false);
   const [refError, setRefError] = useState<string | null>(null);
   const [refConsent, setRefConsent] = useState(false);
+  const [refResume, setRefResume] = useState<File | null>(null);
   const [refForm, setRefForm] = useState({
     full_name: '',
     phone: '',
@@ -413,14 +414,31 @@ export function RecruiterDashboard() {
       setRefError('Candidate consent is required before submitting a referral.');
       return;
     }
+    if (!refResume) {
+      setRefError('Please upload the candidate resume (PDF/DOC/DOCX/JPG/PNG, max 10 MB).');
+      return;
+    }
+    if (refResume.size > 10 * 1024 * 1024) {
+      setRefError('Resume must be 10 MB or smaller.');
+      return;
+    }
     try {
+      const resumeData = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error('Could not read the resume file'));
+        reader.readAsDataURL(refResume);
+      });
       await portalApi.submitSlot3Referral({
         ...refForm,
         job_opening_id: refForm.job_opening_id || null,
         consent_given: true,
+        resume_data: resumeData,
+        resume_name: refResume.name,
       });
       setRefModalOpen(false);
       setRefConsent(false);
+      setRefResume(null);
       setRefForm({
         full_name: '',
         phone: '',
@@ -637,7 +655,7 @@ export function RecruiterDashboard() {
             {workspace?.pendingRequest ? 'Request Pending' : `Request +${workspace?.batchSize ?? 5} Leads`}
           </button>
           <button
-            onClick={() => setRefModalOpen(true)}
+            onClick={() => { setRefResume(null); setRefError(null); setRefModalOpen(true); }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-50"
           >
             <Plus className="h-3.5 w-3.5" /> Add Referral
@@ -843,7 +861,7 @@ export function RecruiterDashboard() {
             <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-5">
               <h3 className="font-display text-sm font-bold text-[#0a192f]">Personal Referral</h3>
               <p className="mt-1 text-xs text-slate-500">Self-referral conversions earn ₹{incentiveAmounts?.selfReferral ?? 1000} after the configured retention period.</p>
-              <button onClick={() => setRefModalOpen(true)} className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[#0a192f] px-4 py-2 text-xs font-semibold text-white"><Plus className="h-3.5 w-3.5" /> Add Personal Referral</button>
+              <button onClick={() => { setRefResume(null); setRefError(null); setRefModalOpen(true); }} className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[#0a192f] px-4 py-2 text-xs font-semibold text-white"><Plus className="h-3.5 w-3.5" /> Add Personal Referral</button>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-7">
               <h3 className="font-display text-sm font-bold text-[#0a192f]">Transfer Requests</h3>
@@ -1049,7 +1067,7 @@ export function RecruiterDashboard() {
       )}
 
       {requestOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#061020]/60 p-4 backdrop-blur-xs" onClick={() => setRequestOpen(false)}>
+        <div className="fixed inset-0 z-50 flex items-start justify-center bg-[#061020]/60 p-4 backdrop-blur-xs" onClick={() => setRequestOpen(false)}>
           <form onSubmit={handleRequestMore} onClick={(e) => e.stopPropagation()} className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
             <div><h3 className="font-display text-base font-bold text-[#0a192f]">Request More Leads</h3><p className="text-xs text-slate-500">Ask your Team Lead for an additional batch of {workspace?.batchSize ?? 5} leads.</p></div>
             <textarea value={requestNote} onChange={(e) => setRequestNote(e.target.value)} rows={3} placeholder="Reason or availability note (optional)" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
@@ -1059,14 +1077,14 @@ export function RecruiterDashboard() {
       )}
 
       {refModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#061020]/60 p-4 backdrop-blur-xs" onClick={() => setRefModalOpen(false)}>
+        <div className="fixed inset-0 z-50 flex items-start justify-center bg-[#061020]/60 p-4 backdrop-blur-xs" onClick={() => setRefModalOpen(false)}>
           <form onSubmit={handleSubmitReferral} onClick={(e) => e.stopPropagation()} className="max-h-[90vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
             <div><h3 className="font-display text-base font-bold text-[#0a192f]">Add Personal Referral</h3><p className="text-xs text-slate-500">Referral incentive: ₹{incentiveAmounts?.selfReferral ?? 1000} after retention.</p></div>
             {refError && <div className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-700">{refError}</div>}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Candidate Name</label><input required value={refForm.full_name} onChange={(e) => setRefForm({ ...refForm, full_name: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Phone</label><input required value={refForm.phone} onChange={(e) => setRefForm({ ...refForm, phone: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
-              <div><label className="mb-1 block text-xs font-semibold text-slate-700">Email (optional)</label><input type="email" value={refForm.email} onChange={(e) => setRefForm({ ...refForm, email: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
+              <div><label className="mb-1 block text-xs font-semibold text-slate-700">Email *</label><input required type="email" value={refForm.email} onChange={(e) => setRefForm({ ...refForm, email: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Language</label><select value={refForm.preferred_language} onChange={(e) => setRefForm({ ...refForm, preferred_language: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs">{COMMON_LANGUAGES.map((l) => <option key={l} value={l}>{l}</option>)}</select></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Education</label><input value={refForm.education} onChange={(e) => setRefForm({ ...refForm, education: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">City</label><input value={refForm.city} onChange={(e) => setRefForm({ ...refForm, city: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
@@ -1075,6 +1093,27 @@ export function RecruiterDashboard() {
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Job Opening</label><select value={refForm.job_opening_id} onChange={(e) => setRefForm({ ...refForm, job_opening_id: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="">Team default opening</option>{jobs.map((j) => <option key={j.id} value={j.id}>{j.title} ({j.client_name})</option>)}</select></div>
             </div>
             <div><label className="mb-1 block text-xs font-semibold text-slate-700">Note</label><input value={refForm.remark} onChange={(e) => setRefForm({ ...refForm, remark: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Candidate Resume * <span className="font-normal text-slate-400">(PDF/DOC/DOCX/JPG/PNG, max 10 MB)</span></label>
+              <input
+                required
+                type="file"
+                accept=".pdf,.doc,.docx,.jpg,.jpeg,.png"
+                onChange={(e) => {
+                  const f = e.target.files?.[0] || null;
+                  if (f && f.size > 10 * 1024 * 1024) {
+                    setRefError('Resume must be 10 MB or smaller.');
+                    e.target.value = '';
+                    setRefResume(null);
+                    return;
+                  }
+                  setRefError(null);
+                  setRefResume(f);
+                }}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs file:mr-3 file:rounded-md file:border-0 file:bg-slate-100 file:px-2.5 file:py-1 file:text-xs file:font-semibold file:text-slate-700"
+              />
+              {refResume && <p className="mt-1 text-[11px] text-emerald-700">Attached: {refResume.name} ({(refResume.size / 1024 / 1024).toFixed(2)} MB)</p>}
+            </div>
             <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700"><input type="checkbox" checked={refConsent} onChange={(e) => setRefConsent(e.target.checked)} className="mt-0.5" /><span>I confirm the candidate consented to be contacted and referred.</span></label>
             <div className="flex justify-end gap-2"><button type="button" onClick={() => setRefModalOpen(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700">Cancel</button><button type="submit" className="rounded-lg bg-[#0a192f] px-4 py-2 text-xs font-semibold text-white">Submit Referral</button></div>
           </form>
@@ -1082,7 +1121,7 @@ export function RecruiterDashboard() {
       )}
 
       {transferTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#061020]/60 p-4 backdrop-blur-xs" onClick={() => setTransferTarget(null)}>
+        <div className="fixed inset-0 z-50 flex items-start justify-center bg-[#061020]/60 p-4 backdrop-blur-xs" onClick={() => setTransferTarget(null)}>
           <form onSubmit={handleTransfer} onClick={(e) => e.stopPropagation()} className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
             <div><h3 className="font-display text-base font-bold text-[#0a192f]">Transfer Candidate</h3><p className="text-xs text-slate-500">{transferTarget.full_name} • {transferTarget.preferred_language} • {transferTarget.city}</p></div>
             <div><label className="mb-1 block text-xs font-semibold text-slate-700">Destination Team</label><select required value={transferTeamId} onChange={(e) => setTransferTeamId(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="">Select team...</option>{transferTeams.map((t) => <option key={t.id} value={t.id}>{t.client_name} — {t.name} ({t.job_title})</option>)}</select></div>
@@ -1095,7 +1134,7 @@ export function RecruiterDashboard() {
       {announcements.length > 0 && (() => {
         const current = announcements[announcements.length - 1];
         return (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#061020]/70 p-4 backdrop-blur-sm">
+          <div className="fixed inset-0 z-[100] flex items-start justify-center bg-[#061020]/70 p-4 backdrop-blur-sm">
             <div className="w-full max-w-md animate-scale-in overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-slate-900/10">
               <div className="relative bg-gradient-to-br from-[#0a192f] via-[#1e3a8a] to-[#4f46e5] px-6 pt-6 pb-8">
                 <div className="pointer-events-none absolute -top-10 -right-10 h-32 w-32 rounded-full bg-violet-400/30 blur-2xl" />
