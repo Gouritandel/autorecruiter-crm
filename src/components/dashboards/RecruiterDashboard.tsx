@@ -117,6 +117,7 @@ export function RecruiterDashboard() {
   const [refError, setRefError] = useState<string | null>(null);
   const [refConsent, setRefConsent] = useState(false);
   const [refResume, setRefResume] = useState<File | null>(null);
+  const [refResumeRequired, setRefResumeRequired] = useState(false);
   const [refForm, setRefForm] = useState({
     full_name: '',
     phone: '',
@@ -140,7 +141,7 @@ export function RecruiterDashboard() {
   const [contactBusy, setContactBusy] = useState(false);
 
   const loadAll = useCallback(async () => {
-    const [ws, pool, jb, fu, nt, er, tr, teams, ann] = await Promise.all([
+    const [ws, pool, jb, fu, nt, er, tr, teams, ann, myTeams] = await Promise.all([
       portalApi.getFreelancerWorkspace(),
       portalApi.getSharedPool({}),
       portalApi.getJobs(),
@@ -150,6 +151,7 @@ export function RecruiterDashboard() {
       portalApi.getLeadTransfers(),
       portalApi.getTransferTeams(),
       portalApi.getPendingAnnouncements().catch(() => [] as Announcement[]),
+      portalApi.getTeams().catch(() => []),
     ]);
     setWorkspace(ws);
     setSharedPool(pool);
@@ -160,6 +162,7 @@ export function RecruiterDashboard() {
     setTransfers(tr);
     setTransferTeams(teams);
     setAnnouncements(ann);
+    setRefResumeRequired(Boolean(myTeams[0]?.resume_required));
   }, []);
 
   useEffect(() => {
@@ -414,27 +417,32 @@ export function RecruiterDashboard() {
       setRefError('Candidate consent is required before submitting a referral.');
       return;
     }
-    if (!refResume) {
+    if (refResumeRequired && !refResume) {
       setRefError('Please upload the candidate resume (PDF/DOC/DOCX/JPG/PNG, max 10 MB).');
       return;
     }
-    if (refResume.size > 10 * 1024 * 1024) {
-      setRefError('Resume must be 10 MB or smaller.');
-      return;
-    }
     try {
-      const resumeData = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error('Could not read the resume file'));
-        reader.readAsDataURL(refResume);
-      });
+      let resumeData: string | undefined;
+      let resumeName: string | undefined;
+      if (refResume) {
+        if (refResume.size > 10 * 1024 * 1024) {
+          setRefError('Resume must be 10 MB or smaller.');
+          return;
+        }
+        resumeData = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(new Error('Could not read the resume file'));
+          reader.readAsDataURL(refResume);
+        });
+        resumeName = refResume.name;
+      }
       await portalApi.submitSlot3Referral({
         ...refForm,
         job_opening_id: refForm.job_opening_id || null,
         consent_given: true,
         resume_data: resumeData,
-        resume_name: refResume.name,
+        resume_name: resumeName,
       });
       setRefModalOpen(false);
       setRefConsent(false);
@@ -1084,7 +1092,7 @@ export function RecruiterDashboard() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Candidate Name</label><input required value={refForm.full_name} onChange={(e) => setRefForm({ ...refForm, full_name: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Phone</label><input required value={refForm.phone} onChange={(e) => setRefForm({ ...refForm, phone: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
-              <div><label className="mb-1 block text-xs font-semibold text-slate-700">Email *</label><input required type="email" value={refForm.email} onChange={(e) => setRefForm({ ...refForm, email: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
+              <div><label className="mb-1 block text-xs font-semibold text-slate-700">Email{refResumeRequired ? ' *' : ' (optional)'}</label><input required={refResumeRequired} type="email" value={refForm.email} onChange={(e) => setRefForm({ ...refForm, email: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Language</label><select value={refForm.preferred_language} onChange={(e) => setRefForm({ ...refForm, preferred_language: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs">{COMMON_LANGUAGES.map((l) => <option key={l} value={l}>{l}</option>)}</select></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Education</label><input value={refForm.education} onChange={(e) => setRefForm({ ...refForm, education: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">City</label><input value={refForm.city} onChange={(e) => setRefForm({ ...refForm, city: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
@@ -1094,9 +1102,9 @@ export function RecruiterDashboard() {
             </div>
             <div><label className="mb-1 block text-xs font-semibold text-slate-700">Note</label><input value={refForm.remark} onChange={(e) => setRefForm({ ...refForm, remark: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">Candidate Resume * <span className="font-normal text-slate-400">(PDF/DOC/DOCX/JPG/PNG, max 10 MB)</span></label>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Candidate Resume {refResumeRequired && '*'} <span className="font-normal text-slate-400">(PDF/DOC/DOCX/JPG/PNG, max 10 MB{refResumeRequired ? '' : ', optional'})</span></label>
               <input
-                required
+                required={refResumeRequired}
                 type="file"
                 accept=".pdf,.doc,.docx,.jpg,.jpeg,.png"
                 onChange={(e) => {

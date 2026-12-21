@@ -369,6 +369,7 @@ ensureColumn('teams', 'client_id', 'TEXT NULL REFERENCES client_companies(id) ON
 ensureColumn('teams', 'job_opening_id', 'TEXT NULL REFERENCES job_openings(id) ON DELETE SET NULL');
 ensureColumn('teams', 'daily_recruiter_quota', 'INTEGER NOT NULL DEFAULT 10');
 ensureColumn('teams', 'carryover_days', 'INTEGER NOT NULL DEFAULT 2');
+ensureColumn('teams', 'resume_required', 'INTEGER NOT NULL DEFAULT 0');
 
 ensureColumn('job_openings', 'description', "TEXT NOT NULL DEFAULT ''");
 

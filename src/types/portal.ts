@@ -53,6 +53,7 @@ export interface Team {
   daily_recruiter_quota: number;
   carryover_days: number;
   daily_target: number;
+  resume_required?: boolean;
   is_active: boolean;
   created_at: string;
 }

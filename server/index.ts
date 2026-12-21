@@ -1132,6 +1132,7 @@ app.get('/api/teams', requireAuth, (req: AuthenticatedRequest, res) => {
       daily_recruiter_quota: Number(r.daily_recruiter_quota || 10),
       carryover_days: Number(r.carryover_days || 2),
       daily_target: Number(r.daily_target || 100),
+      resume_required: Boolean(r.resume_required),
       is_active: Boolean(r.is_active),
       created_at: String(r.created_at),
     }))
@@ -1193,15 +1194,15 @@ app.get('/api/teams/transfer-targets', requireAuth, requireRole('recruiter'), (r
 });
 
 app.post('/api/teams', requireAuth, requireRole('admin'), (req: AuthenticatedRequest, res) => {
-  const { name, region, description, lead_id, client_id, job_opening_id, daily_recruiter_quota, carryover_days, daily_target } = req.body || {};
+  const { name, region, description, lead_id, client_id, job_opening_id, daily_recruiter_quota, carryover_days, daily_target, resume_required } = req.body || {};
   if (!name) {
     res.status(400).json({ error: 'Team name is required' });
     return;
   }
   const id = crypto.randomUUID();
   db.prepare(`
-    INSERT INTO teams (id, name, region, description, lead_id, client_id, job_opening_id, daily_recruiter_quota, carryover_days, daily_target, is_active)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    INSERT INTO teams (id, name, region, description, lead_id, client_id, job_opening_id, daily_recruiter_quota, carryover_days, daily_target, resume_required, is_active)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
   `).run(
     id,
     String(name).trim(),
@@ -1212,7 +1213,8 @@ app.post('/api/teams', requireAuth, requireRole('admin'), (req: AuthenticatedReq
     job_opening_id || null,
     Number(daily_recruiter_quota || 10),
     Number(carryover_days || 2),
-    Number(daily_target || 100)
+    Number(daily_target || 100),
+    resume_required ? 1 : 0
   );
 
   if (lead_id) {
@@ -1251,13 +1253,14 @@ app.patch('/api/teams/:id', requireAuth, requireRole('admin', 'team_lead'), (req
   const clientId = u.role === 'admin' && req.body?.client_id !== undefined ? req.body.client_id : existing.client_id;
   const jobOpeningId = u.role === 'admin' && req.body?.job_opening_id !== undefined ? req.body.job_opening_id : existing.job_opening_id;
   const isActive = u.role === 'admin' && req.body?.is_active !== undefined ? (req.body.is_active ? 1 : 0) : Number(existing.is_active);
+  const resumeRequired = u.role === 'admin' && req.body?.resume_required !== undefined ? (req.body.resume_required ? 1 : 0) : Number(existing.resume_required || 0);
 
   db.prepare(`
     UPDATE teams
     SET name = ?, region = ?, description = ?, lead_id = ?, client_id = ?, job_opening_id = ?,
-        daily_recruiter_quota = ?, carryover_days = ?, daily_target = ?, is_active = ?, updated_at = datetime('now')
+        daily_recruiter_quota = ?, carryover_days = ?, daily_target = ?, resume_required = ?, is_active = ?, updated_at = datetime('now')
     WHERE id = ?
-  `).run(name, region, description, leadId, clientId, jobOpeningId, dailyRecruiterQuota, carryoverDays, dailyTarget, isActive, teamId);
+  `).run(name, region, description, leadId, clientId, jobOpeningId, dailyRecruiterQuota, carryoverDays, dailyTarget, resumeRequired, isActive, teamId);
 
   writeAuditLog(u, 'TEAM_UPDATED', 'team', teamId, { team_id: teamId, daily_target: dailyTarget, daily_recruiter_quota: dailyRecruiterQuota });
   res.json({ ok: true });
@@ -1835,41 +1838,51 @@ app.post('/api/leads/referral', requireAuth, (req: AuthenticatedRequest, res) =>
     res.status(400).json({ error: 'Valid candidate name and phone number are required' });
     return;
   }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-    res.status(400).json({ error: 'A valid candidate email is required for referrals.' });
-    return;
-  }
   if (consent_given !== true) {
     res.status(400).json({ error: 'Candidate consent is required before submitting a referral.' });
     return;
   }
 
-  // Resume upload (required, max 10 MB)
+  const team = u.team_id
+    ? (db.prepare('SELECT * FROM teams WHERE id = ?').get(u.team_id) as Record<string, unknown> | undefined)
+    : undefined;
+  const resumeRequired = Number(team?.resume_required || 0) === 1;
+
+  if (resumeRequired && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    res.status(400).json({ error: 'A valid candidate email is required for referrals.' });
+    return;
+  }
+
+  // Resume upload: required for resume-enabled teams (Bajaj/Hinduja), optional otherwise. Max 10 MB.
+  let resumeBuffer: Buffer | null = null;
+  let resumeExt = '';
+  let originalName = '';
   const resumeDataUrl = String(resume_data || '');
   const resumeMatch = resumeDataUrl.match(/^data:([^;]+);base64,(.+)$/s);
-  if (!resumeMatch) {
+  if (resumeMatch) {
+    const resumeMime = resumeMatch[1];
+    resumeBuffer = Buffer.from(resumeMatch[2], 'base64');
+    const extByMime: Record<string, string> = {
+      'application/pdf': 'pdf',
+      'application/msword': 'doc',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+      'image/jpeg': 'jpg',
+      'image/png': 'png',
+    };
+    resumeExt = extByMime[resumeMime] || '';
+    if (!resumeExt) {
+      res.status(400).json({ error: 'Resume must be PDF, DOC, DOCX, JPG or PNG.' });
+      return;
+    }
+    if (resumeBuffer.length === 0 || resumeBuffer.length > RESUME_MAX_BYTES) {
+      res.status(400).json({ error: 'Resume must be a file up to 10 MB.' });
+      return;
+    }
+    originalName = String(resume_name || `resume.${resumeExt}`).replace(/[^\w.\- ()]/g, '_').slice(0, 120);
+  } else if (resumeRequired) {
     res.status(400).json({ error: 'Candidate resume upload is required (PDF/DOC/DOCX/JPG/PNG, max 10 MB).' });
     return;
   }
-  const resumeMime = resumeMatch[1];
-  const buffer = Buffer.from(resumeMatch[2], 'base64');
-  if (buffer.length === 0 || buffer.length > RESUME_MAX_BYTES) {
-    res.status(400).json({ error: 'Resume must be a file up to 10 MB.' });
-    return;
-  }
-  const extByMime: Record<string, string> = {
-    'application/pdf': 'pdf',
-    'application/msword': 'doc',
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
-    'image/jpeg': 'jpg',
-    'image/png': 'png',
-  };
-  const ext = extByMime[resumeMime];
-  if (!ext) {
-    res.status(400).json({ error: 'Resume must be PDF, DOC, DOCX, JPG or PNG.' });
-    return;
-  }
-  const originalName = String(resume_name || `resume.${ext}`).replace(/[^\w.\- ()]/g, '_').slice(0, 120);
 
   const dup = db.prepare('SELECT id, full_name FROM candidate_leads WHERE normalized_phone = ?').get(norm) as
     | { id: string; full_name: string }
@@ -1879,18 +1892,16 @@ app.post('/api/leads/referral', requireAuth, (req: AuthenticatedRequest, res) =>
     return;
   }
 
-  const team = u.team_id
-    ? (db.prepare('SELECT * FROM teams WHERE id = ?').get(u.team_id) as Record<string, unknown> | undefined)
-    : undefined;
-
   const targetClientId = client_id ? String(client_id) : team?.client_id ? String(team.client_id) : null;
   const targetJobId = job_opening_id ? String(job_opening_id) : team?.job_opening_id ? String(team.job_opening_id) : null;
   const carryoverDays = Number(team?.carryover_days || 2);
   const id = crypto.randomUUID();
   const nowIso = new Date().toISOString();
   const expiresIso = new Date(Date.now() + carryoverDays * 24 * 60 * 60 * 1000).toISOString();
-  const storedName = `resume_${id}.${ext}`;
-  fs.writeFileSync(path.join(UPLOADS_DIR, storedName), buffer);
+  const storedName = resumeBuffer ? `resume_${id}.${resumeExt}` : '';
+  if (resumeBuffer) {
+    fs.writeFileSync(path.join(UPLOADS_DIR, storedName), resumeBuffer);
+  }
 
   db.prepare(`
     INSERT INTO candidate_leads (

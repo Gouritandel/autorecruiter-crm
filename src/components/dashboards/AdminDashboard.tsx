@@ -157,6 +157,7 @@ export function AdminDashboard() {
     daily_recruiter_quota: 10,
     carryover_days: 2,
     daily_target: 100,
+    resume_required: false,
   });
   const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
   const [userForm, setUserForm] = useState({
@@ -368,6 +369,7 @@ export function AdminDashboard() {
       daily_recruiter_quota: Number(teamForm.daily_recruiter_quota),
       carryover_days: Number(teamForm.carryover_days),
       daily_target: Number(teamForm.daily_target),
+      resume_required: teamForm.resume_required,
     });
     setTeamForm({
       name: '',
@@ -378,6 +380,7 @@ export function AdminDashboard() {
       daily_recruiter_quota: 10,
       carryover_days: 2,
       daily_target: 100,
+      resume_required: false,
     });
     setTeamModalOpen(false);
     showToast(`Team "${teamForm.name}" created.`);
@@ -2029,6 +2032,18 @@ export function AdminDashboard() {
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
               />
             </div>
+            <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+              <input
+                type="checkbox"
+                checked={teamForm.resume_required}
+                onChange={(e) => setTeamForm({ ...teamForm, resume_required: e.target.checked })}
+                className="mt-0.5"
+              />
+              <span>
+                <span className="font-semibold">Resume required for referrals</span>
+                <span className="block text-[11px] text-slate-500">Recruiters in this team must attach the candidate's resume (max 10 MB) and email when submitting referrals.</span>
+              </span>
+            </label>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
