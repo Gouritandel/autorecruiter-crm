@@ -87,7 +87,16 @@ function securityEventLabel(type: string): string {
 }
 
 export function AdminDashboard() {
-  const [activeTab, setActiveTab] = useState('overview');
+  const ADMIN_TAB_KEY = 'reqra_admin_tab';
+  const ADMIN_VALID_TABS = ['overview', 'users', 'attendance', 'clients', 'referrals', 'announcements', 'earnings', 'settings', 'reports', 'audit', 'security'];
+  const [activeTab, setActiveTabState] = useState(() => {
+    const saved = typeof window !== 'undefined' ? localStorage.getItem(ADMIN_TAB_KEY) : null;
+    return saved && ADMIN_VALID_TABS.includes(saved) ? saved : 'overview';
+  });
+  const setActiveTab = (id: string) => {
+    setActiveTabState(id);
+    try { localStorage.setItem(ADMIN_TAB_KEY, id); } catch { /* ignore */ }
+  };
   const [period, setPeriod] = useState<'daily' | 'weekly' | 'monthly' | 'all'>('monthly');
   const [teamFilter, setTeamFilter] = useState('all');
 

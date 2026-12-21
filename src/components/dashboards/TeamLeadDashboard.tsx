@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowLeftRight,
   Briefcase,
@@ -39,6 +40,7 @@ import {
   type LeadUploadRow,
   type PortalNotification,
   type Team,
+  type TeamActivityItem,
   type UserProfile,
   type WorkSessionsResponse,
 } from '../../types/portal';
@@ -66,7 +68,16 @@ const ROLE_LANGUAGES = ['English', 'Hindi', 'Marathi', 'Gujarati', 'Tamil', 'Tel
 
 export function TeamLeadDashboard() {
   const { user } = useAuth();
-  const [activeTab, setActiveTab] = useState('overview');
+  const TL_TAB_KEY = 'reqra_tl_tab';
+  const TL_VALID_TABS = ['overview', 'upload', 'pipeline', 'approvals', 'updates', 'referrals', 'announcements', 'circulation', 'pool', 'jobs', 'team', 'attendance'];
+  const [activeTab, setActiveTabState] = useState(() => {
+    const saved = typeof window !== 'undefined' ? localStorage.getItem(TL_TAB_KEY) : null;
+    return saved && TL_VALID_TABS.includes(saved) ? saved : 'overview';
+  });
+  const setActiveTab = (id: string) => {
+    setActiveTabState(id);
+    try { localStorage.setItem(TL_TAB_KEY, id); } catch { /* ignore */ }
+  };
   const [teams, setTeams] = useState<Team[]>([]);
   const [teamUsers, setTeamUsers] = useState<UserProfile[]>([]);
   const [leads, setLeads] = useState<CandidateLead[]>([]);
@@ -87,6 +98,7 @@ export function TeamLeadDashboard() {
   const [circulations, setCirculations] = useState<LeadCirculation[]>([]);
   const [leadRequests, setLeadRequests] = useState<LeadRequest[]>([]);
   const [leadTransfers, setLeadTransfers] = useState<LeadTransfer[]>([]);
+  const [teamActivity, setTeamActivity] = useState<TeamActivityItem[]>([]);
   const [sharedPool, setSharedPool] = useState<CandidateLead[]>([]);
   const [circulationTargets, setCirculationTargets] = useState<
     Array<{
@@ -170,7 +182,7 @@ export function TeamLeadDashboard() {
   };
 
   const loadAll = useCallback(async () => {
-    const [tm, us, ld, jb, fu, an, nt, s2, circ, ct, reqs, trs, pool, ann] = await Promise.all([
+    const [tm, us, ld, jb, fu, an, nt, s2, circ, ct, reqs, trs, pool, ann, act] = await Promise.all([
       portalApi.getTeams(),
       portalApi.getUsers(),
       portalApi.getLeads({}),
@@ -185,6 +197,7 @@ export function TeamLeadDashboard() {
       portalApi.getLeadTransfers(),
       portalApi.getSharedPool({}),
       portalApi.getAnnouncements().catch(() => [] as Announcement[]),
+      portalApi.getTeamActivity().catch(() => [] as TeamActivityItem[]),
     ]);
     setTeams(tm);
     setTeamUsers(us.filter((u) => u.role === 'recruiter'));
@@ -199,6 +212,7 @@ export function TeamLeadDashboard() {
     setLeadTransfers(trs);
     setSharedPool(pool);
     setAnnouncements(ann);
+    setTeamActivity(act);
     setCirculationTargets(ct);
     if (tm[0]) {
       setTeamTargetInput(tm[0].daily_target);
@@ -252,6 +266,7 @@ export function TeamLeadDashboard() {
     { id: 'upload', label: 'Upload & Auto-Distribute', icon: Upload, badge: unassignedCount > 0 ? unassignedCount : undefined },
     { id: 'pipeline', label: 'Team Leads & Assign', icon: GitBranch, badge: leads.length },
     { id: 'approvals', label: 'Requests & Transfers', icon: CheckCircle2, badge: leadRequests.filter((r) => r.status === 'pending').length + leadTransfers.filter((t) => t.status === 'pending').length },
+    { id: 'updates', label: 'Team Updates', icon: Activity },
     { id: 'referrals', label: 'Referrals', icon: Gift, badge: referralLeads.length },
     { id: 'announcements', label: 'Announcements', icon: Megaphone, badge: announcements.filter((a) => a.is_active).length },
     { id: 'circulation', label: 'Slot 2 Cross-Client Pool', icon: ArrowLeftRight, badge: slot2Leads.length },
@@ -1236,6 +1251,45 @@ export function TeamLeadDashboard() {
               ))}
               {leadTransfers.length === 0 && <p className="text-xs text-slate-500">No transfer requests yet.</p>}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: TEAM UPDATES (recruiter lead updates feed) */}
+      {activeTab === 'updates' && (
+        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+          <div className="mb-4">
+            <h3 className="flex items-center gap-2 font-display text-sm font-bold text-[#0a192f]"><Activity className="h-4 w-4 text-blue-600" /> Team Updates</h3>
+            <p className="mt-0.5 text-xs text-slate-500">Latest status changes and call remarks from recruiters under your teams.</p>
+          </div>
+          <div className="space-y-2">
+            {teamActivity.map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                onClick={() => setSelectedLeadId(a.lead_id)}
+                className="flex w-full items-start gap-3 rounded-lg border border-slate-100 bg-slate-50/60 px-3 py-2.5 text-left text-xs transition hover:border-blue-200 hover:bg-blue-50/40"
+              >
+                <span className={`mt-0.5 shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${a.kind === 'status' ? 'bg-blue-50 text-blue-700' : 'bg-violet-50 text-violet-700'}`}>
+                  {a.kind === 'status' ? 'Status' : 'Remark'}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="font-semibold text-[#0a192f]">
+                      {a.lead_name} <span className="font-normal text-slate-400">• {a.actor}</span>
+                    </span>
+                    <span className="shrink-0 text-[11px] text-slate-400">{formatRelativeTime(a.at)}</span>
+                  </div>
+                  <p className="mt-0.5 line-clamp-2 whitespace-pre-line text-slate-600">
+                    <span className="font-medium text-slate-700">{a.title}</span>
+                    {a.detail ? ` — ${a.detail}` : ''}
+                  </p>
+                </div>
+              </button>
+            ))}
+            {teamActivity.length === 0 && (
+              <p className="py-10 text-center text-xs text-slate-500">No updates yet from your team recruiters.</p>
+            )}
           </div>
         </div>
       )}

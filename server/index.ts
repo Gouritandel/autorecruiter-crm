@@ -3243,7 +3243,12 @@ app.patch('/api/leads/:id/status', requireAuth, (req: AuthenticatedRequest, res)
       leadId
     );
 
-    if (String(lead.status) !== String(status) || String(lead.slot) !== nextSlot || String(lead.classification || 'unclassified') !== nextClassification) {
+    const statusChanged =
+      String(lead.status) !== String(status) ||
+      String(lead.slot || 'unclassified') !== nextSlot ||
+      String(lead.classification || 'unclassified') !== nextClassification;
+    const hasNote = Boolean(cleanRemark || cleanReason || callOutcome);
+    if (statusChanged || hasNote) {
       db.prepare(`
         INSERT INTO lead_status_history (id, lead_id, old_status, new_status, remark, changed_by, changed_by_name, changed_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -3252,7 +3257,7 @@ app.patch('/api/leads/:id/status', requireAuth, (req: AuthenticatedRequest, res)
         leadId,
         String(lead.status),
         String(status),
-        `${nextSlot !== 'unclassified' ? `[${nextSlot}] ` : ''}${cleanReason || cleanRemark}`.trim(),
+        `${nextSlot !== 'unclassified' ? `[${nextSlot}] ` : ''}${cleanReason || cleanRemark || String(callOutcome || '')}`.trim(),
         u.id,
         u.full_name,
         nowIso
@@ -4413,6 +4418,75 @@ app.get('/api/reports/export-data', requireAuth, (req: AuthenticatedRequest, res
   });
 
   res.json({ leads: leads.map(enrichLeadRow) });
+});
+
+// ======================== TEAM ACTIVITY FEED ========================
+app.get('/api/team-activity', requireAuth, requireRole('admin', 'team_lead'), (req: AuthenticatedRequest, res) => {
+  const u = req.user!;
+  let scope = '';
+  const params: string[] = [];
+
+  if (u.role === 'team_lead') {
+    const owned = getLeadTeamIdsForLead(u.id);
+    if (owned.length === 0) {
+      res.json([]);
+      return;
+    }
+    const ph = owned.map(() => '?').join(',');
+    scope = `AND (cl.team_id IN (${ph}) OR cl.assigned_to IN (SELECT id FROM profiles WHERE team_id IN (${ph})))`;
+    params.push(...owned, ...owned);
+  }
+
+  const history = db
+    .prepare(`
+      SELECT h.id, h.lead_id, h.old_status, h.new_status, h.remark, h.changed_by_name, h.changed_at,
+             cl.full_name AS lead_name, cl.status AS lead_status
+      FROM lead_status_history h
+      JOIN candidate_leads cl ON cl.id = h.lead_id
+      WHERE 1=1 ${scope}
+      ORDER BY h.changed_at DESC LIMIT 150
+    `)
+    .all(...params) as Array<Record<string, unknown>>;
+
+  const remarks = db
+    .prepare(`
+      SELECT r.id, r.lead_id, r.author_name, r.call_outcome, r.remark, r.created_at,
+             cl.full_name AS lead_name, cl.status AS lead_status
+      FROM lead_remarks r
+      JOIN candidate_leads cl ON cl.id = r.lead_id
+      WHERE 1=1 ${scope}
+      ORDER BY r.created_at DESC LIMIT 150
+    `)
+    .all(...params) as Array<Record<string, unknown>>;
+
+  const items = [
+    ...history.map((r) => ({
+      id: `h-${String(r.id)}`,
+      kind: 'status' as const,
+      lead_id: String(r.lead_id),
+      lead_name: String(r.lead_name),
+      lead_status: String(r.lead_status || ''),
+      actor: String(r.changed_by_name || ''),
+      title: `${r.old_status ? `${String(r.old_status)} → ` : ''}${String(r.new_status)}`,
+      detail: String(r.remark || ''),
+      at: String(r.changed_at),
+    })),
+    ...remarks.map((r) => ({
+      id: `r-${String(r.id)}`,
+      kind: 'remark' as const,
+      lead_id: String(r.lead_id),
+      lead_name: String(r.lead_name),
+      lead_status: String(r.lead_status || ''),
+      actor: String(r.author_name || ''),
+      title: String(r.call_outcome || 'Remark'),
+      detail: String(r.remark || ''),
+      at: String(r.created_at),
+    })),
+  ]
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .slice(0, 150);
+
+  res.json(items);
 });
 
 // ======================== AUDIT LOGS ========================

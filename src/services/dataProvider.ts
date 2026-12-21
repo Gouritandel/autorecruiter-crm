@@ -28,6 +28,7 @@ import type {
   RecruitmentTarget,
   SecurityOverview,
   Team,
+  TeamActivityItem,
   TeamPerformance,
   UserProfile,
   UserRole,
@@ -918,6 +919,10 @@ export const portalApi = {
       })) as FollowUp[];
     }
     return apiFetch<FollowUp[]>('/api/follow-ups');
+  },
+
+  async getTeamActivity(): Promise<TeamActivityItem[]> {
+    return apiFetch<TeamActivityItem[]>('/api/team-activity');
   },
 
   async completeFollowUp(id: string): Promise<void> {

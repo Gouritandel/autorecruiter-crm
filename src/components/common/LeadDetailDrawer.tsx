@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
-  PhoneCall,
   MapPin,
   GraduationCap,
   Languages,
@@ -54,7 +53,6 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
   const [followUpAt, setFollowUpAt] = useState('');
   const [jobOpeningId, setJobOpeningId] = useState<string>('');
   const [saving, setSaving] = useState(false);
-  const [callBanner, setCallBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const didFocusFollowUp = useRef(false);
 
@@ -63,7 +61,6 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
     let active = true;
     setLoading(true);
     setError(null);
-    setCallBanner(null);
     portalApi
       .getLeadDetails(leadId)
       .then((res) => {
@@ -112,6 +109,7 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
   if (!leadId) return null;
 
   const isRecruiter = userRole === 'recruiter';
+  const isTeamLead = userRole === 'team_lead';
   const matchedJobs = details
     ? jobs.filter(
         (j) =>
@@ -119,24 +117,6 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
           j.required_languages.some((l) => l.toLowerCase() === details.lead.preferred_language.toLowerCase())
       )
     : [];
-
-  const handleClickToCall = async () => {
-    if (!details) return;
-    try {
-      const res = await portalApi.logClickToCall(details.lead.id);
-      setCallBanner(
-        isRecruiter
-          ? `Dialing ${details.lead.full_name} — Call logged at ${new Date().toLocaleTimeString()}`
-          : `Dialing ${res.phone} — Call logged at ${new Date().toLocaleTimeString()}`
-      );
-      window.location.href = `tel:${res.phone.replace(/[^+\d]/g, '')}`;
-      const refreshed = await portalApi.getLeadDetails(details.lead.id);
-      setDetails(refreshed);
-      onUpdated();
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  };
 
   const handleSaveUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -176,6 +156,7 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
       setRemark('');
       setFollowUpAt('');
       onUpdated();
+      if (isRecruiter) onClose();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -223,12 +204,6 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
                 <div className="flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800">
                   <ShieldAlert className="h-4 w-4 shrink-0" />
                   <span>Protected PII mode: bulk copying and exporting are disabled. Reveal a contact to call manually.</span>
-                </div>
-              )}
-
-              {callBanner && (
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
-                  {callBanner}
                 </div>
               )}
 
@@ -288,23 +263,16 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
                       </p>
                     )}
                   </div>
-                  {!isRecruiter && (
-                    <button
-                      type="button"
-                      onClick={handleClickToCall}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700"
-                    >
-                      <PhoneCall className="h-3.5 w-3.5" />
-                      Click-to-Call
-                    </button>
-                  )}
                 </div>
 
                 <div className="mt-3 flex flex-wrap gap-2 text-[11px]">
+                  {!isTeamLead && (
                   <span className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-0.5 font-semibold text-[#0a192f] ring-1 ring-slate-200">
                     <Layers className="h-3 w-3 text-blue-600" />
                     {SLOT_LABELS[details.lead.slot]}
                   </span>
+                  )}
+                  {!isTeamLead && (
                   <span className={`inline-flex items-center rounded-md px-2 py-0.5 font-semibold ring-1 ${
                     details.lead.classification === 'interested'
                       ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
@@ -316,6 +284,7 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
                   }`}>
                     {CLASSIFICATION_LABELS[details.lead.classification]}
                   </span>
+                  )}
                   {details.lead.do_not_contact && (
                     <span className="inline-flex items-center rounded-md bg-rose-50 px-2 py-0.5 font-semibold text-rose-700 ring-1 ring-rose-200">Do Not Contact</span>
                   )}
@@ -347,7 +316,7 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
               </div>
 
               {/* Relevant Job Openings */}
-              {!isRecruiter && (
+              {!isRecruiter && !isTeamLead && (
               <div>
                 <h5 className="mb-2 flex items-center gap-1.5 text-xs font-bold tracking-wide text-slate-600 uppercase">
                   <Briefcase className="h-3.5 w-3.5" />
@@ -381,8 +350,119 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
               </div>
               )}
 
-              {/* Update Slot, Status, Mandatory Reason & Follow-up Form */}
-              {isRecruiter && !details.lead.assigned_to && Number(details.lead.is_shared_pool) === 1 ? (
+              {/* Team Lead read-only summary */}
+              {isTeamLead ? (
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-slate-200 bg-white p-4">
+                    <h5 className="mb-3 flex items-center gap-1.5 text-xs font-bold tracking-wide text-[#0a192f] uppercase">
+                      <Briefcase className="h-3.5 w-3.5 text-blue-600" />
+                      Lead Summary
+                    </h5>
+                    <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs sm:grid-cols-3">
+                      <div>
+                        <dt className="text-slate-400">Handled by</dt>
+                        <dd className="font-semibold text-[#0a192f]">
+                          {details.lead.assigned_to_name || (Number(details.lead.is_shared_pool) ? 'Shared Pool (unclaimed)' : 'Unassigned')}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-slate-400">Client / Role</dt>
+                        <dd className="font-semibold text-[#0a192f]">
+                          {details.lead.client_name || '—'}
+                          {details.lead.job_title ? ` • ${details.lead.job_title}` : ''}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-slate-400">Next Follow-up</dt>
+                        <dd className="font-semibold text-[#0a192f]">
+                          {details.lead.next_follow_up_at ? new Date(details.lead.next_follow_up_at).toLocaleString() : 'Not scheduled'}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-slate-400">Interview</dt>
+                        <dd className="font-semibold text-[#0a192f]">
+                          {details.lead.interview_at
+                            ? `${details.lead.interview_status || 'Scheduled'} • ${new Date(details.lead.interview_at).toLocaleString()}`
+                            : 'Not scheduled'}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-slate-400">Joined Company</dt>
+                        <dd className="font-semibold text-[#0a192f]">
+                          {details.lead.joined_company_at ? new Date(details.lead.joined_company_at).toLocaleDateString() : '—'}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-slate-400">Last Contacted</dt>
+                        <dd className="font-semibold text-[#0a192f]">
+                          {details.lead.last_contacted_at ? formatRelativeTime(details.lead.last_contacted_at) : 'Never'}
+                        </dd>
+                      </div>
+                    </dl>
+                    {details.lead.rejection_reason && (
+                      <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs">
+                        <span className="font-bold text-rose-800">Rejection Reason: </span>
+                        <span className="text-rose-700">{details.lead.rejection_reason}</span>
+                      </div>
+                    )}
+                    {details.lead.slot2_reason && (
+                      <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs">
+                        <span className="font-bold text-amber-800">Not-Selected Reason: </span>
+                        <span className="text-amber-700">{details.lead.slot2_reason}</span>
+                      </div>
+                    )}
+                    {details.lead.interview_note && (
+                      <div className="mt-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs">
+                        <span className="font-bold text-blue-800">Interview Note: </span>
+                        <span className="text-blue-700">{details.lead.interview_note}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {details.remarks.length > 0 && (
+                    <div>
+                      <h5 className="mb-2 flex items-center gap-1.5 text-xs font-bold tracking-wide text-slate-600 uppercase">
+                        <MessageSquarePlus className="h-3.5 w-3.5" />
+                        Call Remarks & Notes ({details.remarks.length})
+                      </h5>
+                      <div className="space-y-2">
+                        {details.remarks.map((r) => (
+                          <div key={r.id} className="rounded-lg border border-slate-100 bg-slate-50 p-3 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-1">
+                              <span className="font-semibold text-[#0a192f]">{r.call_outcome}</span>
+                              <span className="text-[11px] text-slate-400">{formatRelativeTime(r.created_at)}</span>
+                            </div>
+                            {r.remark && <p className="mt-1 whitespace-pre-line text-slate-600">{r.remark}</p>}
+                            <p className="mt-1 text-[11px] text-slate-400">Logged by {r.author_name}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {details.followUps.length > 0 && (
+                    <div>
+                      <h5 className="mb-2 flex items-center gap-1.5 text-xs font-bold tracking-wide text-slate-600 uppercase">
+                        <Clock className="h-3.5 w-3.5" />
+                        Follow-up Schedule ({details.followUps.length})
+                      </h5>
+                      <div className="space-y-2">
+                        {details.followUps.map((f) => (
+                          <div key={f.id} className="flex items-center justify-between rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-xs">
+                            <div>
+                              <p className="font-semibold text-[#0a192f]">{new Date(f.scheduled_at).toLocaleString()}</p>
+                              <p className="text-slate-500">{f.note}{f.recruiter_name ? ` • ${f.recruiter_name}` : ''}</p>
+                            </div>
+                            <span className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${f.is_completed ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>
+                              {f.is_completed ? 'Done' : 'Pending'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : isRecruiter && !details.lead.assigned_to && Number(details.lead.is_shared_pool) === 1 ? (
                 <div className="rounded-xl border border-violet-200 bg-violet-50 p-4 text-xs text-violet-800">
                   This lead is still in the Shared Lead Pool. Claim it exclusively from the Shared Lead Pool tab before updating status or scheduling follow-ups.
                 </div>
@@ -627,8 +707,8 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">Call Remarks</label>
                   <textarea
-                    rows={2}
-                    placeholder="Capture screening notes, salary expectation, notice period..."
+                    rows={isRecruiter ? 4 : 2}
+                    placeholder={isRecruiter ? 'Add call remarks — write multiple lines if needed (outcome, salary expectation, next step)...' : 'Capture screening notes, salary expectation, notice period...'}
                     value={remark}
                     onChange={(e) => setRemark(e.target.value)}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none"

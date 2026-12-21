@@ -68,7 +68,16 @@ function incentiveLabel(type: IncentiveType): string {
 
 export function RecruiterDashboard() {
   const { user } = useAuth();
-  const [activeTab, setActiveTab] = useState('batch');
+  const TAB_KEY = 'reqra_recruiter_tab';
+  const VALID_TABS = ['batch', 'pool', 'referrals', 'wallet', 'followups'];
+  const [activeTab, setActiveTabState] = useState(() => {
+    const saved = typeof window !== 'undefined' ? localStorage.getItem(TAB_KEY) : null;
+    return saved && VALID_TABS.includes(saved) ? saved : 'batch';
+  });
+  const setActiveTab = (id: string) => {
+    setActiveTabState(id);
+    try { localStorage.setItem(TAB_KEY, id); } catch { /* ignore */ }
+  };
   const [workspace, setWorkspace] = useState<FreelancerWorkspace | null>(null);
   const [sharedPool, setSharedPool] = useState<CandidateLead[]>([]);
   const [jobs, setJobs] = useState<JobOpening[]>([]);

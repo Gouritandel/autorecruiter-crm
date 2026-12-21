@@ -257,6 +257,18 @@ export interface FollowUp {
   created_at: string;
 }
 
+export interface TeamActivityItem {
+  id: string;
+  kind: 'status' | 'remark';
+  lead_id: string;
+  lead_name: string;
+  lead_status: string;
+  actor: string;
+  title: string;
+  detail: string;
+  at: string;
+}
+
 export interface RecruitmentTarget {
   id: string;
   scope: 'global' | 'team' | 'recruiter';
