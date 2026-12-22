@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import type {
   CandidateLead,
+  ClientFeedbackRow,
   DashboardMetrics,
   LeadUploadRow,
   RecruiterPerformance,
@@ -260,6 +261,68 @@ export async function extractAndCleanCandidateFile(file: File): Promise<Extracte
       blankRowsSkipped,
     },
   };
+}
+
+const FEEDBACK_STATUS_HEADERS = [
+  'status', 'result', 'outcome', 'decision', 'clientstatus', 'clientresult',
+  'clientfeedback', 'feedbackstatus', 'shortliststatus', 'selected', 'finalstatus',
+];
+const FEEDBACK_REMARK_HEADERS = [
+  'remark', 'remarks', 'comment', 'comments', 'note', 'notes', 'reason', 'feedback',
+  'clientremark', 'clientnote', 'clientcomment', 'feedbackremark',
+];
+
+export interface ClientFeedbackExtract {
+  rows: ClientFeedbackRow[];
+  totalRawRows: number;
+  hasStatusColumn: boolean;
+}
+
+// Parses a client-sent feedback sheet: needs Name + Phone, plus a Status/Result column
+// (Selected / Rejected / Interview Scheduled / etc.) and an optional Remark column.
+export async function extractClientFeedbackFile(file: File): Promise<ClientFeedbackExtract> {
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, { type: 'array', raw: true });
+
+  let aoa: unknown[][] = [];
+  for (const name of workbook.SheetNames) {
+    const sheet = workbook.Sheets[name];
+    if (!sheet) continue;
+    const candidateAoa = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' });
+    if (candidateAoa.length > 1) {
+      aoa = candidateAoa;
+      break;
+    }
+  }
+  if (aoa.length === 0) return { rows: [], totalRawRows: 0, hasStatusColumn: false };
+
+  const headerIdx = findHeaderRowIndex(aoa);
+  const headerCells = (aoa[headerIdx] || []).map(normalizeHeader);
+  const findCol = (aliases: string[]): number => headerCells.findIndex((h) => aliases.includes(h));
+
+  const colName = findCol(HEADER_MATCHERS.name);
+  const colPhone = findCol(HEADER_MATCHERS.phone);
+  const colStatus = findCol(FEEDBACK_STATUS_HEADERS);
+  const colRemark = findCol(FEEDBACK_REMARK_HEADERS.filter((h) => headerCells.indexOf(h) !== colStatus));
+
+  const rows: ClientFeedbackRow[] = [];
+  for (let r = headerIdx + 1; r < aoa.length; r++) {
+    const row = aoa[r] || [];
+    if (!row.some((cell) => String(cell ?? '').trim() !== '')) continue;
+    const name = colName >= 0 ? String(row[colName] ?? '').trim() : '';
+    const phoneInfo = cleanPhoneValue(colPhone >= 0 ? row[colPhone] : '');
+    const status = colStatus >= 0 ? String(row[colStatus] ?? '').trim() : '';
+    const remark = colRemark >= 0 ? String(row[colRemark] ?? '').trim() : '';
+    if (!name && !phoneInfo.normalized) continue;
+    rows.push({
+      name: name ? toTitleCase(name) : '',
+      phone: phoneInfo.display || String(colPhone >= 0 ? row[colPhone] ?? '' : '').trim(),
+      status,
+      remark,
+    });
+  }
+
+  return { rows, totalRawRows: Math.max(0, aoa.length - headerIdx - 1), hasStatusColumn: colStatus >= 0 };
 }
 
 export function downloadBlankCandidateTemplate(): void {

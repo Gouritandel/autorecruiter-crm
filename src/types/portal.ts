@@ -162,6 +162,7 @@ export interface CandidateLead {
   interview_status: string;
   resume_file?: string;
   resume_name?: string;
+  client_exported_at?: string | null;
   call_count?: number;
   created_at: string;
   updated_at: string;
@@ -272,6 +273,19 @@ export interface TeamActivityItem {
   title: string;
   detail: string;
   at: string;
+}
+
+export interface ClientFeedbackRow {
+  name: string;
+  phone: string;
+  status: string;
+  remark: string;
+}
+
+export interface ClientFeedbackImportResult {
+  updated: number;
+  skipped: number;
+  unmatched: string[];
 }
 
 export interface RecruitmentTarget {

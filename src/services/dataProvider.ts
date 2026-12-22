@@ -5,6 +5,8 @@ import type {
   AuthSession,
   CandidateLead,
   ClientCompany,
+  ClientFeedbackImportResult,
+  ClientFeedbackRow,
   DashboardMetrics,
   DuplicateCheckResult,
   EarningsInsights,
@@ -1002,6 +1004,20 @@ export const portalApi = {
 
   async getActiveAnnouncements(): Promise<Announcement[]> {
     return apiFetch<Announcement[]>('/api/announcements/active');
+  },
+
+  async markLeadsExported(leadIds: string[]): Promise<{ updated: number }> {
+    return apiFetch<{ updated: number }>('/api/leads/mark-exported', {
+      method: 'POST',
+      body: JSON.stringify({ leadIds }),
+    });
+  },
+
+  async importClientFeedback(rows: ClientFeedbackRow[]): Promise<ClientFeedbackImportResult> {
+    return apiFetch<ClientFeedbackImportResult>('/api/leads/import-feedback', {
+      method: 'POST',
+      body: JSON.stringify({ rows }),
+    });
   },
 
   async ackAnnouncement(id: string): Promise<void> {

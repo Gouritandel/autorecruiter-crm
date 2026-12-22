@@ -263,6 +263,108 @@ function createReferralConversionEarnings(lead: Record<string, unknown>): number
   return created;
 }
 
+// Creates conversion incentive ledger entries when a lead reaches Selected/Joined
+// outside the status PATCH flow (e.g. client feedback import). Mirrors PATCH /api/leads/:id/status.
+function createConversionEarnings(lead: Record<string, unknown>, actorId: string): number {
+  const status = String(lead.status || '');
+  if ((status !== 'Selected' && status !== 'Joined') || !incentivesEnabled()) return 0;
+  const leadId = String(lead.id);
+  const existing = (db.prepare('SELECT COUNT(*) as cnt FROM recruiter_earnings WHERE lead_id = ?').get(leadId) as { cnt: number }).cnt;
+  if (existing > 0) return 0;
+
+  const converterId = lead.assigned_to ? String(lead.assigned_to) : actorId;
+  const referredById = lead.referred_by ? String(lead.referred_by) : null;
+  const joinedCompanyAt = lead.joined_company_at ? String(lead.joined_company_at) : new Date().toISOString();
+  const reqVesting = Number(lead.vesting_days_required || retentionDays());
+  const tenureCompleted = daysBetween(joinedCompanyAt) >= reqVesting ? 1 : 0;
+
+  const referrerProfile = referredById
+    ? (db.prepare('SELECT team_id FROM profiles WHERE id = ?').get(referredById) as { team_id: string | null } | undefined)
+    : undefined;
+  const converterProfile = db.prepare('SELECT team_id FROM profiles WHERE id = ?').get(converterId) as
+    | { team_id: string | null }
+    | undefined;
+  const isCrossTeamReferral = Boolean(
+    referredById &&
+      referredById !== converterId &&
+      referrerProfile?.team_id &&
+      converterProfile?.team_id &&
+      String(referrerProfile.team_id) !== String(converterProfile.team_id)
+  );
+  const isReferralLead =
+    Boolean(referredById) ||
+    String(lead.slot || '') === 'slot3_referral' ||
+    String(lead.lead_kind || '') === 'self_referral';
+  const referralApproved = String(lead.referral_status || 'pending') === 'approved';
+
+  const entries: Array<{ recruiterId: string; incentiveType: string; amount: number; note: string }> = [];
+  if (isReferralLead && !referralApproved) {
+    // Referral incentive is only created after TL/Admin approves the referral
+  } else if (isCrossTeamReferral) {
+    const total = Math.max(1, Math.round(numericSetting('cross_team_referral_total', 1000)));
+    const originPct = Math.min(90, Math.max(0, Math.round(numericSetting('cross_team_origin_percent', 30))));
+    const originAmount = Math.round((total * originPct) / 100);
+    entries.push(
+      { recruiterId: referredById!, incentiveType: 'cross_team_origin', amount: originAmount, note: `Cross-team referral origin share (${originPct}%)` },
+      { recruiterId: converterId, incentiveType: 'cross_team_converting', amount: total - originAmount, note: `Cross-team referral converting share (${100 - originPct}%)` }
+    );
+  } else if (referredById === converterId || String(lead.lead_kind || '') === 'self_referral') {
+    entries.push({
+      recruiterId: converterId,
+      incentiveType: 'self_referral',
+      amount: Math.round(numericSetting('self_referral_incentive', 1000)),
+      note: 'Self-referral conversion',
+    });
+  } else if (String(lead.lead_kind || '') === 'shared_pool') {
+    entries.push({
+      recruiterId: converterId,
+      incentiveType: 'shared_pool',
+      amount: Math.round(numericSetting('shared_pool_incentive', 700)),
+      note: 'Shared pool conversion',
+    });
+  } else {
+    entries.push({
+      recruiterId: converterId,
+      incentiveType: 'regular',
+      amount: Math.round(numericSetting('regular_incentive', 500)),
+      note: 'Regular team lead conversion',
+    });
+  }
+
+  const insertEarning = db.prepare(`
+    INSERT INTO recruiter_earnings (
+      id, recruiter_id, lead_id, client_id, job_opening_id, incentive_type, amount,
+      candidate_joined_at, vesting_days_required, recruiter_notice_completed,
+      candidate_tenure_completed, status, notes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'pending', ?)
+  `);
+  let created = 0;
+  for (const entry of entries) {
+    if (!entry.recruiterId) continue;
+    insertEarning.run(
+      crypto.randomUUID(),
+      entry.recruiterId,
+      leadId,
+      lead.client_id ? String(lead.client_id) : null,
+      lead.job_opening_id ? String(lead.job_opening_id) : null,
+      entry.incentiveType,
+      entry.amount,
+      joinedCompanyAt,
+      reqVesting,
+      tenureCompleted,
+      `${entry.note} — eligible after ${reqVesting} days of employment`
+    );
+    notifyUser(
+      entry.recruiterId,
+      'Incentive Pending',
+      `₹${entry.amount} incentive recorded for ${String(lead.full_name)}. It becomes eligible after ${reqVesting} days of employment.`,
+      leadId
+    );
+    created++;
+  }
+  return created;
+}
+
 function loginBonusAmount(): number {
   return Math.max(0, Math.round(numericSetting('login_bonus_amount', 500)));
 }
@@ -785,6 +887,7 @@ function enrichLeadRow(row: Record<string, unknown>) {
     interview_status: String(row.interview_status || ''),
     resume_file: String(row.resume_file || ''),
     resume_name: String(row.resume_name || ''),
+    client_exported_at: row.client_exported_at ? String(row.client_exported_at) : null,
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
   };
@@ -2924,6 +3027,143 @@ app.post('/api/leads/assign', requireAuth, requireRole('admin', 'team_lead'), (r
 });
 
 // Update Lead Status + Slot Classification + Mandatory Slot 2 Reason + 30-45 Day Earnings Record
+// Maps free-text client feedback statuses (from the client's Excel sheet) to pipeline statuses.
+function mapClientFeedbackStatus(raw: string): string | null {
+  const s = raw.trim();
+  const lower = s.toLowerCase();
+  if (!lower) return null;
+  if (VALID_STATUSES.has(s)) return s;
+  if (/not\s*selected|not\s*shortlist|reject/.test(lower)) return 'Rejected';
+  if (/not\s*interested|declin|not\s*int/.test(lower)) return 'Not Interested';
+  if (/not\s*reachable|unreachable|no\s*answer/.test(lower)) return 'Not Reachable';
+  if (/interview/.test(lower)) return 'Interview Scheduled';
+  if (/join/.test(lower)) return 'Joined';
+  if (/offer/.test(lower)) return 'Offer Released';
+  if (/submit/.test(lower)) return 'Submitted to Client';
+  if (/shortlist|select/.test(lower)) return 'Selected';
+  if (/follow/.test(lower)) return 'Follow-up';
+  if (/contact/.test(lower)) return 'Contacted';
+  if (/interest/.test(lower)) return 'Interested';
+  if (/new|fresh/.test(lower)) return 'New Lead';
+  return null;
+}
+
+// Bulk import of client feedback Excel: updates candidate statuses for leads in the caller's scope.
+app.post('/api/leads/import-feedback', requireAuth, requireRole('admin', 'team_lead'), (req: AuthenticatedRequest, res) => {
+  const u = req.user!;
+  const rows = Array.isArray(req.body?.rows) ? (req.body.rows as Array<Record<string, unknown>>) : [];
+  if (rows.length === 0) {
+    res.status(400).json({ error: 'No feedback rows provided' });
+    return;
+  }
+  const owned = u.role === 'team_lead' ? getLeadTeamIdsForLead(u.id) : null;
+  const nowIso = new Date().toISOString();
+
+  const leadVisibleToCaller = (lead: Record<string, unknown>): boolean => {
+    if (!owned) return true;
+    if (lead.team_id && owned.includes(String(lead.team_id))) return true;
+    if (lead.assigned_to) {
+      const t = db.prepare('SELECT team_id FROM profiles WHERE id = ?').get(String(lead.assigned_to)) as { team_id: string | null } | undefined;
+      if (t?.team_id && owned.includes(String(t.team_id))) return true;
+    }
+    return false;
+  };
+
+  const findByPhone = db.prepare('SELECT * FROM candidate_leads WHERE normalized_phone = ? LIMIT 1');
+  const findByName = db.prepare("SELECT * FROM candidate_leads WHERE lower(full_name) = lower(?) LIMIT 1");
+
+  const results = { updated: 0, skipped: 0, unmatched: [] as string[] };
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const row of rows) {
+      const name = String(row.name || '').trim();
+      const phone = String(row.phone || '').trim();
+      const rawStatus = String(row.status || '').trim();
+      const remark = String(row.remark || '').trim();
+      const label = name || phone || '(blank row)';
+
+      const status = mapClientFeedbackStatus(rawStatus);
+      if (!status) {
+        results.skipped++;
+        continue;
+      }
+
+      const norm = normalizePhone(phone);
+      let lead = (norm ? findByPhone.get(norm) : undefined) as Record<string, unknown> | undefined;
+      if (!lead && name) lead = findByName.get(name) as Record<string, unknown> | undefined;
+      if (!lead || !leadVisibleToCaller(lead)) {
+        results.unmatched.push(label);
+        continue;
+      }
+
+      const leadId = String(lead.id);
+      const oldStatus = String(lead.status || '');
+      const note = `Client feedback import: ${rawStatus}${remark ? ` — ${remark}` : ''}`;
+      const rejectionReason = status === 'Rejected' ? (remark || 'Rejected via client feedback') : String(lead.rejection_reason || '');
+
+      db.prepare(`
+        UPDATE candidate_leads
+        SET status = ?,
+            rejection_reason = ?,
+            last_remark = ?,
+            last_contacted_at = ?,
+            joined_company_at = CASE WHEN ? = 'Joined' AND joined_company_at IS NULL THEN ? ELSE joined_company_at END,
+            updated_at = ?
+        WHERE id = ?
+      `).run(status, rejectionReason, note, nowIso, status, nowIso, nowIso, leadId);
+
+      db.prepare(`
+        INSERT INTO lead_status_history (id, lead_id, old_status, new_status, remark, changed_by, changed_by_name, changed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(crypto.randomUUID(), leadId, oldStatus, status, note, u.id, u.full_name, nowIso);
+
+      db.prepare(`
+        INSERT INTO lead_remarks (id, lead_id, author_id, author_name, call_outcome, remark, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(crypto.randomUUID(), leadId, u.id, u.full_name, `Client Feedback: ${rawStatus}`, remark || note, nowIso);
+
+      const refreshed = db.prepare('SELECT * FROM candidate_leads WHERE id = ?').get(leadId) as Record<string, unknown>;
+      createConversionEarnings(refreshed, u.id);
+      results.updated++;
+    }
+
+    writeAuditLog(u, 'CLIENT_FEEDBACK_IMPORT', 'candidate_leads', 'bulk', {
+      updated: results.updated,
+      skipped: results.skipped,
+      unmatched: results.unmatched.length,
+    });
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    res.status(500).json({ error: (err as Error).message });
+    return;
+  }
+
+  res.json(results);
+});
+
+// Marks leads as exported/shared with the client so they can be filtered out of My Work.
+app.post('/api/leads/mark-exported', requireAuth, requireRole('admin', 'team_lead'), (req: AuthenticatedRequest, res) => {
+  const u = req.user!;
+  const leadIds: string[] = Array.isArray(req.body?.leadIds) ? (req.body.leadIds as unknown[]).map(String).slice(0, 500) : [];
+  if (leadIds.length === 0) {
+    res.status(400).json({ error: 'leadIds is required' });
+    return;
+  }
+  const owned = u.role === 'team_lead' ? getLeadTeamIdsForLead(u.id) : null;
+  const nowIso = new Date().toISOString();
+  const placeholders = leadIds.map(() => '?').join(',');
+  const scopeSql = owned
+    ? `AND (team_id IN (${owned.map(() => '?').join(',')}) OR assigned_to IN (SELECT id FROM profiles WHERE team_id IN (${owned.map(() => '?').join(',')})))`
+    : '';
+  const scopeParams = owned ? [...owned, ...owned] : [];
+  const info = db
+    .prepare(`UPDATE candidate_leads SET client_exported_at = ?, updated_at = ? WHERE id IN (${placeholders}) ${scopeSql}`)
+    .run(nowIso, nowIso, ...leadIds, ...scopeParams);
+  res.json({ updated: Number(info.changes || 0) });
+});
+
 app.patch('/api/leads/:id/status', requireAuth, (req: AuthenticatedRequest, res) => {
   const u = req.user!;
   const leadId = String(req.params.id);

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -14,7 +14,6 @@ import {
   RefreshCw,
   Search,
   Sparkles,
-  Target,
   TrendingUp,
   Upload,
   Users,
@@ -25,16 +24,12 @@ import { portalApi, type AnalyticsResponse } from '../../services/dataProvider';
 import {
   type Announcement,
   CLASSIFICATION_LABELS,
-  LEAD_STATUSES,
   SLOT_LABELS,
   type CandidateLead,
   type FollowUp,
   type JobOpening,
   type LeadCirculation,
-  type LeadClassification,
   type LeadRequest,
-  type LeadSlot,
-  type LeadStatus,
   type LeadTransfer,
   type LeadUploadRow,
   type PortalNotification,
@@ -52,6 +47,7 @@ import {
   downloadBlankCandidateTemplate,
   exportTeamLeadsExcel,
   extractAndCleanCandidateFile,
+  extractClientFeedbackFile,
   type ExtractedSheetResult,
 } from '../../utils/excelUtils';
 import { formatRelativeTime } from '../../utils/statusStyles';
@@ -63,8 +59,6 @@ interface PreviewRow extends LeadUploadRow {
   dupStatus: 'valid' | 'dup_db' | 'dup_file' | 'invalid';
   dupNote?: string;
 }
-
-const ROLE_LANGUAGES = ['English', 'Hindi', 'Marathi', 'Gujarati', 'Tamil', 'Telugu', 'Kannada', 'Malayalam', 'Bengali', 'Punjabi'];
 
 export function TeamLeadDashboard() {
   const { user } = useAuth();
@@ -121,15 +115,11 @@ export function TeamLeadDashboard() {
 
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [slotFilter, setSlotFilter] = useState('all');
-  const [classificationFilter, setClassificationFilter] = useState('all');
-  const [languageFilter, setLanguageFilter] = useState('all');
   const [assigneeFilter, setAssigneeFilter] = useState('all');
-
-  // Selection for manual assign / reassign
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [manualRecruiterId, setManualRecruiterId] = useState('');
+  const [workView, setWorkView] = useState<'all' | 'scheduled' | 'referral' | 'assigned'>('scheduled');
+  const [exportFilter, setExportFilter] = useState<'pending' | 'downloaded' | 'all'>('pending');
+  const [feedbackBusy, setFeedbackBusy] = useState(false);
+  const feedbackFileRef = useRef<HTMLInputElement>(null);
 
   // Upload & Auto-distribution state
   const [previewRows, setPreviewRows] = useState<PreviewRow[]>([]);
@@ -140,8 +130,7 @@ export function TeamLeadDashboard() {
   const [jobForm, setJobForm] = useState({
     title: '',
     department: 'Sales & Operations',
-    city: '',
-    required_languages: ['English'] as string[],
+    state: '',
     min_education: 'Graduate',
     salary_range: '',
     positions_total: 10,
@@ -149,10 +138,6 @@ export function TeamLeadDashboard() {
   });
   const [toast, setToast] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  // Target edit state
-  const [teamTargetInput, setTeamTargetInput] = useState<number>(100);
-  const [quotaPerRecruiterInput, setQuotaPerRecruiterInput] = useState<number>(10);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -213,10 +198,6 @@ export function TeamLeadDashboard() {
     setAnnouncements(ann);
     setTeamActivity(act);
     setCirculationTargets(ct);
-    if (tm[0]) {
-      setTeamTargetInput(tm[0].daily_target);
-      setQuotaPerRecruiterInput(tm[0].daily_recruiter_quota || 10);
-    }
   }, [slot2Scope]);
 
   const loadWorkSessions = useCallback(async () => {
@@ -375,16 +356,6 @@ export function TeamLeadDashboard() {
     }
   };
 
-  const handleTlStatusChange = async (leadId: string, status: LeadStatus) => {
-    try {
-      await portalApi.updateLeadStatus(leadId, { status });
-      showToast(`Status updated to ${status}.`);
-      await loadAll();
-    } catch (err) {
-      setErrorMsg((err as Error).message);
-    }
-  };
-
   const handleRecycleExpired = async () => {
     if (!primaryTeam) return;
     const res = await portalApi.recycleExpiredLeads(primaryTeam.id);
@@ -392,15 +363,40 @@ export function TeamLeadDashboard() {
     await loadAll();
   };
 
-  const handleManualAssign = async () => {
-    if (selectedIds.length === 0 || !manualRecruiterId) return;
+  const handleExportWorkLeads = async () => {
+    if (filteredLeads.length === 0) return;
+    exportTeamLeadsExcel(filteredLeads);
     try {
-      const res = await portalApi.assignLeadsManually(selectedIds, manualRecruiterId);
-      showToast(`Assigned ${res.updatedCount} lead(s) to selected recruiter.`);
-      setSelectedIds([]);
+      await portalApi.markLeadsExported(filteredLeads.map((l) => l.id));
+      showToast(`Exported ${filteredLeads.length} candidate(s) — marked as downloaded.`);
+      await loadAll();
+    } catch {
+      showToast(`Exported ${filteredLeads.length} candidate(s).`);
+    }
+  };
+
+  const handleFeedbackFile = async (file: File) => {
+    setFeedbackBusy(true);
+    setErrorMsg(null);
+    try {
+      const extracted = await extractClientFeedbackFile(file);
+      if (extracted.rows.length === 0) {
+        setErrorMsg('No rows found in the feedback sheet. It needs at least Name/Phone and a Status column.');
+        return;
+      }
+      if (!extracted.hasStatusColumn) {
+        setErrorMsg('No Status/Result column found in the feedback sheet. Expected headers like Name, Phone, Status, Remark.');
+        return;
+      }
+      const res = await portalApi.importClientFeedback(extracted.rows);
+      const unmatchedNote = res.unmatched.length > 0 ? ` • ${res.unmatched.length} not matched: ${res.unmatched.slice(0, 5).join(', ')}${res.unmatched.length > 5 ? '…' : ''}` : '';
+      showToast(`Client feedback imported: ${res.updated} updated, ${res.skipped} skipped${unmatchedNote}`);
       await loadAll();
     } catch (err) {
       setErrorMsg((err as Error).message);
+    } finally {
+      setFeedbackBusy(false);
+      if (feedbackFileRef.current) feedbackFileRef.current.value = '';
     }
   };
 
@@ -461,36 +457,18 @@ export function TeamLeadDashboard() {
     }
   };
 
-  const handleSaveTeamTarget = async () => {
-    if (!primaryTeam) return;
-    await portalApi.updateTeam(primaryTeam.id, {
-      daily_target: Number(teamTargetInput),
-      daily_recruiter_quota: Number(quotaPerRecruiterInput),
-    });
-    await portalApi.saveTarget({
-      scope: 'team',
-      team_id: primaryTeam.id,
-      period: 'daily',
-      calls_target: Number(teamTargetInput),
-      conversions_target: Math.max(1, Math.round(teamTargetInput * 0.15)),
-      joined_target: Math.max(1, Math.round(teamTargetInput * 0.05)),
-    });
-    showToast(`Updated team daily target (${teamTargetInput}) and per-recruiter quota (${quotaPerRecruiterInput}/day).`);
-    await loadAll();
-  };
-
   const handleCreateJob = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       await portalApi.createJob({
         ...jobForm,
+        city: jobForm.state,
         positions_total: Number(jobForm.positions_total),
       });
       setJobForm({
         title: '',
         department: 'Sales & Operations',
-        city: '',
-        required_languages: ['English'],
+        state: '',
         min_education: 'Graduate',
         salary_range: '',
         positions_total: 10,
@@ -503,20 +481,21 @@ export function TeamLeadDashboard() {
     }
   };
 
-  const toggleJobLang = (lang: string) => {
-    setJobForm((prev) => ({
-      ...prev,
-      required_languages: prev.required_languages.includes(lang)
-        ? prev.required_languages.filter((l) => l !== lang)
-        : [...prev.required_languages, lang],
-    }));
-  };
+  const isReferralLead = (l: CandidateLead) =>
+    l.slot === 'slot3_referral' || l.lead_kind === 'self_referral' || Boolean(l.referred_by);
 
   const filteredLeads = leads.filter((l) => {
-    if (statusFilter !== 'all' && l.status !== statusFilter) return false;
-    if (slotFilter !== 'all' && l.slot !== slotFilter) return false;
-    if (classificationFilter !== 'all' && l.classification !== classificationFilter) return false;
-    if (languageFilter !== 'all' && l.preferred_language.toLowerCase() !== languageFilter.toLowerCase()) return false;
+    const inView =
+      workView === 'all'
+        ? true
+        : workView === 'scheduled'
+          ? l.status === 'Interview Scheduled'
+          : workView === 'referral'
+            ? isReferralLead(l)
+            : !isReferralLead(l);
+    if (!inView) return false;
+    if (exportFilter === 'pending' && l.client_exported_at) return false;
+    if (exportFilter === 'downloaded' && !l.client_exported_at) return false;
     if (assigneeFilter === 'unassigned' && l.assigned_to) return false;
     if (assigneeFilter !== 'all' && assigneeFilter !== 'unassigned' && l.assigned_to !== assigneeFilter) return false;
     if (search) {
@@ -532,9 +511,10 @@ export function TeamLeadDashboard() {
     return true;
   });
 
+  const scheduledCount = leads.filter((l) => l.status === 'Interview Scheduled').length;
+
   const validPreviewCount = previewRows.filter((r) => r.dupStatus === 'valid').length;
   const dupPreviewCount = previewRows.filter((r) => r.dupStatus === 'dup_db' || r.dupStatus === 'dup_file').length;
-  const distinctLanguages = Array.from(new Set(leads.map((l) => l.preferred_language))).sort();
   const metrics = analytics?.metrics;
 
   const teamContextLabel = primaryTeam
@@ -917,60 +897,12 @@ export function TeamLeadDashboard() {
                 <Search className="absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                 <input
                   type="text"
-                  placeholder="Search candidate, reason, city..."
+                  placeholder="Search candidate, city, reason..."
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   className="rounded-lg border border-slate-200 py-1.5 pr-3 pl-8 text-xs focus:border-blue-600 focus:outline-none"
                 />
               </div>
-              <select
-                value={slotFilter}
-                onChange={(e) => setSlotFilter(e.target.value)}
-                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium"
-              >
-                <option value="all">All Slots</option>
-                {(Object.keys(SLOT_LABELS) as LeadSlot[]).map((s) => (
-                  <option key={s} value={s}>
-                    {SLOT_LABELS[s]}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={classificationFilter}
-                onChange={(e) => setClassificationFilter(e.target.value)}
-                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium"
-              >
-                <option value="all">All Classifications</option>
-                {(['unclassified', 'interested', 'pending', 'rejected'] as LeadClassification[]).map((c) => (
-                  <option key={c} value={c}>
-                    {CLASSIFICATION_LABELS[c]}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium"
-              >
-                <option value="all">All Statuses</option>
-                {LEAD_STATUSES.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={languageFilter}
-                onChange={(e) => setLanguageFilter(e.target.value)}
-                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium"
-              >
-                <option value="all">All Languages</option>
-                {distinctLanguages.map((l) => (
-                  <option key={l} value={l}>
-                    {l}
-                  </option>
-                ))}
-              </select>
               <select
                 value={assigneeFilter}
                 onChange={(e) => setAssigneeFilter(e.target.value)}
@@ -984,33 +916,31 @@ export function TeamLeadDashboard() {
                   </option>
                 ))}
               </select>
+              <select
+                value={workView}
+                onChange={(e) => setWorkView(e.target.value as 'all' | 'scheduled' | 'referral' | 'assigned')}
+                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium"
+              >
+                <option value="scheduled">Scheduled Interviews ({scheduledCount})</option>
+                <option value="referral">Referral ({referralLeads.length})</option>
+                <option value="assigned">AutoRecruiter Lead ({leads.filter((l) => !isReferralLead(l)).length})</option>
+                <option value="all">All Leads ({leads.length})</option>
+              </select>
+              <select
+                value={exportFilter}
+                onChange={(e) => setExportFilter(e.target.value as 'pending' | 'downloaded' | 'all')}
+                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium"
+              >
+                <option value="pending">Not Downloaded</option>
+                <option value="downloaded">Downloaded</option>
+                <option value="all">All</option>
+              </select>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={manualRecruiterId}
-                onChange={(e) => setManualRecruiterId(e.target.value)}
-                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium"
-              >
-                <option value="">— Assign / Reassign To —</option>
-                {teamUsers
-                  .filter((r) => r.is_active)
-                  .map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.full_name} ({r.languages.join(', ')})
-                    </option>
-                  ))}
-              </select>
-              <button
-                onClick={handleManualAssign}
-                disabled={selectedIds.length === 0 || !manualRecruiterId}
-                className="rounded-lg bg-[#0a192f] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#112240] disabled:opacity-40"
-              >
-                Assign Selected ({selectedIds.length})
-              </button>
               <button
                 type="button"
-                onClick={() => exportTeamLeadsExcel(filteredLeads)}
+                onClick={handleExportWorkLeads}
                 disabled={filteredLeads.length === 0}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-40"
               >
@@ -1019,13 +949,23 @@ export function TeamLeadDashboard() {
               </button>
               <button
                 type="button"
-                onClick={() => exportTeamLeadsExcel(filteredLeads.filter((l) => l.status === 'Interview Scheduled'))}
-                disabled={filteredLeads.filter((l) => l.status === 'Interview Scheduled').length === 0}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-violet-300 bg-violet-50 px-3.5 py-1.5 text-xs font-semibold text-violet-700 hover:bg-violet-100 disabled:opacity-40"
+                onClick={() => feedbackFileRef.current?.click()}
+                disabled={feedbackBusy}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-40"
               >
-                <FileSpreadsheet className="h-3.5 w-3.5" />
-                Scheduled ({filteredLeads.filter((l) => l.status === 'Interview Scheduled').length})
+                <Upload className="h-3.5 w-3.5" />
+                {feedbackBusy ? 'Importing…' : 'Import Client Feedback'}
               </button>
+              <input
+                ref={feedbackFileRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) handleFeedbackFile(f);
+                }}
+              />
             </div>
           </div>
 
@@ -1034,37 +974,21 @@ export function TeamLeadDashboard() {
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-500 uppercase">
                   <tr>
-                    <th className="px-3 py-3">
-                      <input
-                        type="checkbox"
-                        checked={filteredLeads.length > 0 && selectedIds.length === filteredLeads.length}
-                        onChange={(e) => setSelectedIds(e.target.checked ? filteredLeads.map((l) => l.id) : [])}
-                      />
-                    </th>
-                    <th className="px-3 py-3">Candidate</th>
-                    <th className="px-3 py-3">Slot & Noted Reason</th>
-                    <th className="px-3 py-3">Language</th>
+                    <th className="px-3 py-3">Candidate Name</th>
+                    <th className="px-3 py-3">Slot</th>
+                    <th className="px-3 py-3">Noted Reason</th>
                     <th className="px-3 py-3">Assigned Recruiter</th>
                     <th className="px-3 py-3">Status</th>
+                    <th className="px-3 py-3">Source</th>
                     <th className="px-3 py-3">2-Day Window</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredLeads.map((l) => {
                     const expMs = l.carryover_expires_at ? new Date(l.carryover_expires_at).getTime() - Date.now() : null;
+                    const sourceLabel = isReferralLead(l) ? 'Referral' : 'AutoRecruiter';
                     return (
                       <tr key={l.id} className="hover:bg-blue-50/40">
-                        <td className="px-3 py-2.5">
-                          <input
-                            type="checkbox"
-                            checked={selectedIds.includes(l.id)}
-                            onChange={(e) =>
-                              setSelectedIds((prev) =>
-                                e.target.checked ? [...prev, l.id] : prev.filter((id) => id !== l.id)
-                              )
-                            }
-                          />
-                        </td>
                         <td onClick={() => setSelectedLeadId(l.id)} className="cursor-pointer px-3 py-2.5">
                           <p className="font-semibold text-[#0a192f] hover:text-blue-700">{l.full_name}</p>
                           <p className="text-[11px] text-slate-500">
@@ -1072,63 +996,49 @@ export function TeamLeadDashboard() {
                           </p>
                         </td>
                         <td className="px-3 py-2.5">
-                          <div className="flex flex-wrap items-center gap-1">
-                            <span
-                              className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                                l.slot === 'slot1_yes'
-                                  ? 'bg-emerald-50 text-emerald-700'
-                                  : l.slot === 'slot2_reason'
-                                    ? 'bg-amber-50 text-amber-800'
-                                    : l.slot === 'slot3_referral'
-                                      ? 'bg-blue-50 text-blue-800'
-                                      : 'bg-slate-100 text-slate-600'
-                              }`}
-                            >
-                              {SLOT_LABELS[l.slot]}
-                            </span>
-                            <span
-                              className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                                l.classification === 'interested'
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : l.classification === 'pending'
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : l.classification === 'rejected'
-                                      ? 'bg-rose-100 text-rose-800'
-                                      : 'bg-slate-100 text-slate-600'
-                              }`}
-                            >
-                              {CLASSIFICATION_LABELS[l.classification]}
-                            </span>
-                            {l.batch_number > 0 && <span className="rounded bg-violet-50 px-1.5 py-0.5 text-[10px] font-bold text-violet-700">B{l.batch_number}</span>}
-                          </div>
-                          {l.slot2_reason && <p className="mt-0.5 text-[11px] text-slate-600">{l.slot2_reason}</p>}
-                          {l.rejection_reason && <p className="mt-0.5 text-[11px] text-rose-700">Reject: {l.rejection_reason}</p>}
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <span className="rounded bg-blue-50 px-2 py-0.5 font-semibold text-blue-700">
-                            {l.preferred_language}
+                          <span
+                            className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                              l.slot === 'slot1_yes'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : l.slot === 'slot2_reason'
+                                  ? 'bg-amber-50 text-amber-800'
+                                  : l.slot === 'slot3_referral'
+                                    ? 'bg-blue-50 text-blue-800'
+                                    : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {SLOT_LABELS[l.slot]}
                           </span>
+                          {l.batch_number > 0 && <span className="ml-1 rounded bg-violet-50 px-1.5 py-0.5 text-[10px] font-bold text-violet-700">B{l.batch_number}</span>}
+                        </td>
+                        <td className="max-w-44 px-3 py-2.5 text-[11px] text-slate-600">
+                          {l.slot2_reason && <p>{l.slot2_reason}</p>}
+                          {l.rejection_reason && <p className="text-rose-700">Reject: {l.rejection_reason}</p>}
+                          {!l.slot2_reason && !l.rejection_reason && <span className="text-slate-400">—</span>}
                         </td>
                         <td className="px-3 py-2.5 font-medium text-slate-700">
                           {l.assigned_to_name || <span className="text-amber-600">Unassigned</span>}
                         </td>
                         <td className="px-3 py-2.5">
                           <StatusBadge status={l.status} />
-                          <select
-                            value=""
-                            onChange={(e) => {
-                              if (e.target.value) handleTlStatusChange(l.id, e.target.value as LeadStatus);
-                            }}
-                            className="mt-1 w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px] font-semibold text-slate-600 focus:border-blue-500 focus:outline-none"
+                          {workView === 'scheduled' && l.interview_at && (
+                            <p className="mt-0.5 text-[10px] text-slate-400">{new Date(l.interview_at).toLocaleString('en-IN')}</p>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span
+                            className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                              sourceLabel === 'Referral'
+                                ? 'bg-fuchsia-50 text-fuchsia-700'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}
                           >
-                            <option value="">Update status…</option>
-                            <option value="Submitted to Client">Submitted to Client</option>
-                            <option value="Selected">Selected</option>
-                          </select>
+                            {sourceLabel}
+                          </span>
                         </td>
                         <td className="px-3 py-2.5 text-[11px] text-slate-500">
                           {expMs === null
-                            ? formatRelativeTime(l.updated_at)
+                            ? '—'
                             : expMs <= 0
                               ? 'Expired'
                               : `${Math.ceil(expMs / (1000 * 60 * 60))}h left`}
@@ -1138,6 +1048,12 @@ export function TeamLeadDashboard() {
                   })}
                 </tbody>
               </table>
+              {filteredLeads.length === 0 && (
+                <p className="px-3 py-10 text-center text-xs text-slate-500">
+                  {workView === 'all' ? 'No' : `No ${workView === 'scheduled' ? 'scheduled interview' : workView === 'referral' ? 'referral' : 'AutoRecruiter'}`} candidates
+                  {search || assigneeFilter !== 'all' || exportFilter !== 'all' ? ' match the current filters.' : ' yet.'}
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -1729,8 +1645,8 @@ export function TeamLeadDashboard() {
                 <input value={jobForm.department} onChange={(e) => setJobForm({ ...jobForm, department: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">City / Region</label>
-                <input value={jobForm.city} onChange={(e) => setJobForm({ ...jobForm, city: e.target.value })} placeholder="Pan India / Pune" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+                <label className="mb-1 block text-xs font-semibold text-slate-700">State</label>
+                <input value={jobForm.state} onChange={(e) => setJobForm({ ...jobForm, state: e.target.value })} placeholder="e.g. Maharashtra / Pan India" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">CTC Range</label>
@@ -1748,16 +1664,8 @@ export function TeamLeadDashboard() {
               </div>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">Required Languages</label>
-              <div className="flex flex-wrap gap-1.5">
-                {ROLE_LANGUAGES.map((l) => (
-                  <button key={l} type="button" onClick={() => toggleJobLang(l)} className={`rounded-md px-2 py-1 text-[11px] font-semibold ${jobForm.required_languages.includes(l) ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600'}`}>{l}</button>
-                ))}
-              </div>
-            </div>
-            <div>
               <label className="mb-1 block text-xs font-semibold text-slate-700">Role Description / JD *</label>
-              <textarea required rows={4} value={jobForm.description} onChange={(e) => setJobForm({ ...jobForm, description: e.target.value })} placeholder="Responsibilities, targets, work mode, payout cycle, eligibility..." className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+              <textarea required rows={12} value={jobForm.description} onChange={(e) => setJobForm({ ...jobForm, description: e.target.value })} placeholder="Paste the full job description here — responsibilities, targets, work mode, payout cycle, eligibility, skills required..." className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm leading-relaxed" />
             </div>
             <button type="submit" className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#0a192f] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#112240]">
               <Briefcase className="h-4 w-4" /> Publish Role to My Freelancers
@@ -1774,7 +1682,6 @@ export function TeamLeadDashboard() {
                       <div>
                         <p className="font-bold text-[#0a192f]">{j.title}</p>
                         <p className="text-[11px] text-slate-500">{j.department} • {j.city} • {j.salary_range} • {j.positions_filled}/{j.positions_total} filled</p>
-                        <div className="mt-1.5 flex flex-wrap gap-1">{j.required_languages.map((l) => <span key={l} className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700">{l}</span>)}</div>
                       </div>
                       <select value={j.status} onChange={async (e) => { await portalApi.updateJob(j.id, { status: e.target.value as JobOpening['status'] }); loadAll(); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold">
                         <option value="open">Open</option><option value="paused">Paused</option><option value="closed">Closed</option>
@@ -1792,48 +1699,15 @@ export function TeamLeadDashboard() {
 
       {/* TAB 5: TEAM MEMBERS & 10/DAY QUOTAS */}
       {activeTab === 'team' && (
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-4 space-y-4">
-            <div className="flex items-center gap-2">
-              <Target className="h-4 w-4 text-blue-600" />
-              <h3 className="font-display text-sm font-bold text-[#0a192f]">Team & Daily Target Settings</h3>
+        <div className="space-y-4">
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+            <div className="mb-1 flex items-center gap-2">
+              <Users className="h-4 w-4 text-blue-600" />
+              <h3 className="font-display text-sm font-bold text-[#0a192f]">Team Recruiters & Daily Quotas</h3>
             </div>
-            <p className="text-xs text-slate-500">
-              Configure daily team calls and per-recruiter daily lead allocation for{' '}
-              <span className="font-semibold">{primaryTeam?.name}</span>.
+            <p className="mb-3 text-xs text-slate-500">
+              Adjust each recruiter's daily lead quota based on their performance — increase it for recruiters closing more interviews.
             </p>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600">Daily Team Calls</label>
-                <input
-                  type="number"
-                  min={10}
-                  value={teamTargetInput}
-                  onChange={(e) => setTeamTargetInput(Number(e.target.value))}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600">Leads / Recruiter / Day</label>
-                <input
-                  type="number"
-                  min={1}
-                  value={quotaPerRecruiterInput}
-                  onChange={(e) => setQuotaPerRecruiterInput(Number(e.target.value))}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold"
-                />
-              </div>
-            </div>
-            <button
-              onClick={handleSaveTeamTarget}
-              className="w-full rounded-lg bg-[#0a192f] px-4 py-2 text-xs font-semibold text-white hover:bg-[#112240]"
-            >
-              Save Team Quota & Target
-            </button>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-8">
-            <h3 className="mb-3 font-display text-sm font-bold text-[#0a192f]">Team Recruiters & Daily Quotas</h3>
             <div className="space-y-3">
               {teamUsers.map((r) => (
                 <div
@@ -1845,39 +1719,47 @@ export function TeamLeadDashboard() {
                     <p className="text-[11px] text-slate-500">
                       {r.email} • {r.languages.join(', ')}
                       {r.team_name ? ` • ${r.team_name}` : ''}
-                      {r.region ? ` • ${r.region}` : ''}
                     </p>
+                    {(() => {
+                      const mine = leads.filter((l) => l.assigned_to === r.id);
+                      const interviews = mine.filter((l) => l.status === 'Interview Scheduled').length;
+                      const converted = mine.filter((l) => ['Submitted to Client', 'Selected', 'Joined'].includes(l.status)).length;
+                      return (
+                        <p className="mt-0.5 text-[10px] font-semibold text-slate-400">
+                          {mine.length} leads • {interviews} interviews • {converted} selected/joined
+                        </p>
+                      );
+                    })()}
                   </div>
                   <div className="flex items-center gap-2">
-                    <label className="text-[11px] text-slate-500">Region:</label>
-                    <input
-                      type="text"
-                      defaultValue={r.region || ''}
-                      placeholder="e.g. Maharashtra"
-                      onBlur={async (e) => {
-                        const val = e.target.value.trim();
-                        if (val !== (r.region || '')) {
-                          await portalApi.updateUser(r.id, { region: val });
-                          showToast(`Updated region for ${r.full_name} to ${val || '—'}`);
-                          loadAll();
-                        }
-                      }}
-                      className="w-28 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-semibold"
-                    />
-                    <label className="text-[11px] text-slate-500">Leads/Day:</label>
-                    <input
-                      type="number"
-                      defaultValue={r.daily_target}
-                      onBlur={async (e) => {
-                        const val = Number(e.target.value);
-                        if (val > 0 && val !== r.daily_target) {
+                    <span className="text-[11px] font-semibold text-slate-500">Leads/Day:</span>
+                    <div className="flex items-center rounded-md border border-slate-300 bg-white">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const val = Math.max(1, r.daily_target - 1);
                           await portalApi.updateUser(r.id, { daily_target: val });
-                          showToast(`Updated daily quota for ${r.full_name} to ${val}`);
+                          showToast(`Daily quota for ${r.full_name} set to ${val}`);
                           loadAll();
-                        }
-                      }}
-                      className="w-16 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-semibold"
-                    />
+                        }}
+                        className="px-2 py-1 text-sm font-bold text-slate-600 hover:bg-slate-100"
+                      >
+                        −
+                      </button>
+                      <span className="w-8 text-center text-xs font-bold text-[#0a192f]">{r.daily_target}</span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const val = r.daily_target + 1;
+                          await portalApi.updateUser(r.id, { daily_target: val });
+                          showToast(`Daily quota for ${r.full_name} increased to ${val}`);
+                          loadAll();
+                        }}
+                        className="px-2 py-1 text-sm font-bold text-emerald-600 hover:bg-emerald-50"
+                      >
+                        +
+                      </button>
+                    </div>
                     <button
                       onClick={async () => {
                         await portalApi.updateUser(r.id, { is_active: !r.is_active });
