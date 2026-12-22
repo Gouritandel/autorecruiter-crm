@@ -290,16 +290,17 @@ export function RecruiterDashboard() {
   }, []);
 
   const leads = useMemo(() => workspace?.leads || [], [workspace]);
+  const referralLeads = useMemo(() => workspace?.referralLeads || [], [workspace]);
   const claimedPoolLeads = useMemo(() => workspace?.poolLeads || [], [workspace]);
   const batches = useMemo(() => workspace?.batches || [], [workspace]);
   const pendingFollowUps = followUps.filter((f) => !f.is_completed);
 
   const followUpCandidates = useMemo(() => {
     const terminal = new Set(['Joined', 'Selected', 'Offer Released', 'Rejected', 'Not Interested']);
-    return [...leads, ...claimedPoolLeads]
+    return [...leads, ...claimedPoolLeads, ...referralLeads]
       .filter((l) => !terminal.has(l.status) && (l.status === 'Follow-up' || Boolean(l.next_follow_up_at)))
       .sort((a, b) => (a.next_follow_up_at || '9999').localeCompare(b.next_follow_up_at || '9999') || a.full_name.localeCompare(b.full_name));
-  }, [leads, claimedPoolLeads]);
+  }, [leads, claimedPoolLeads, referralLeads]);
 
   const activeBatch = useMemo(() => {
     return batches.find((b) => b.unlocked && b.processed < b.total) || null;
@@ -355,7 +356,10 @@ export function RecruiterDashboard() {
   );
   const poolCities = useMemo(() => Array.from(new Set(sharedPool.map((l) => l.city).filter(Boolean))).sort(), [sharedPool]);
   const poolRegions = useMemo(() => Array.from(new Set(sharedPool.map((l) => l.region).filter(Boolean))).sort(), [sharedPool]);
-  const myReferrals = useMemo(() => leads.filter((l) => l.lead_kind === 'self_referral' || l.slot === 'slot3_referral'), [leads]);
+  const myReferrals = useMemo(
+    () => (referralLeads.length > 0 ? referralLeads : leads.filter((l) => l.lead_kind === 'self_referral' || l.slot === 'slot3_referral' || (l.referred_by && l.referred_by === user?.id))),
+    [referralLeads, leads]
+  );
 
   const navItems: NavItem[] = [
     { id: 'batch', label: 'My Work', icon: LayoutDashboard, badge: activeBatch ? `${activeBatch.processed}/${activeBatch.total}` : undefined },
@@ -478,7 +482,7 @@ export function RecruiterDashboard() {
   const incentiveAmounts = workspace?.incentiveAmounts;
 
   const handleRevealContact = async (leadId: string) => {
-    const lead = [...leads, ...claimedPoolLeads, ...sharedPool].find((l) => l.id === leadId);
+    const lead = [...leads, ...referralLeads, ...claimedPoolLeads, ...sharedPool].find((l) => l.id === leadId);
     if (lead && !lead.assigned_to) {
       showToast('Claim this lead before viewing contact details.');
       return;
@@ -825,6 +829,10 @@ export function RecruiterDashboard() {
                   <span>Client: {lead.client_name || '—'}</span>
                 </div>
                 {lead.last_remark && <p className="mt-2 rounded-lg bg-slate-50 p-2 text-[11px] text-slate-600">Latest: {lead.last_remark}</p>}
+                <div className="mt-3 flex gap-2">
+                  <button onClick={() => setSelectedLeadId(lead.id)} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50">Update</button>
+                  <button onClick={() => handleQuickFollowUp(lead)} className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"><Clock className="h-3 w-3" /> Follow-up</button>
+                </div>
               </div>
             ))}
             {myReferrals.length === 0 && (
@@ -959,7 +967,7 @@ export function RecruiterDashboard() {
           {followUpLeadId && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
               <span className="font-semibold">
-                Follow-ups for {followUps.find((f) => f.lead_id === followUpLeadId)?.lead_name || leads.find((l) => l.id === followUpLeadId)?.full_name || 'selected candidate'}
+                Follow-ups for {followUps.find((f) => f.lead_id === followUpLeadId)?.lead_name || [...leads, ...referralLeads, ...claimedPoolLeads].find((l) => l.id === followUpLeadId)?.full_name || 'selected candidate'}
               </span>
               <button onClick={() => setFollowUpLeadId(null)} className="font-semibold text-amber-700 underline hover:text-amber-900">Show all</button>
             </div>

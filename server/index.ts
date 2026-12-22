@@ -457,10 +457,14 @@ function recomputeFreelancerBatches(userId: string): void {
     .prepare(`
       SELECT id, batch_number, classification, status, last_contacted_at, assigned_at, created_at
       FROM candidate_leads
-      WHERE assigned_to = ? AND COALESCE(lead_kind, 'team') != 'shared_pool'
+      WHERE assigned_to = ?
+        AND COALESCE(lead_kind, 'team') != 'shared_pool'
+        AND COALESCE(lead_kind, '') != 'self_referral'
+        AND COALESCE(slot, '') != 'slot3_referral'
+        AND (referred_by IS NULL OR referred_by != ?)
       ORDER BY COALESCE(assigned_at, created_at) ASC, created_at ASC
     `)
-    .all(userId) as Array<Record<string, unknown>>;
+    .all(userId, userId) as Array<Record<string, unknown>>;
 
   const update = db.prepare('UPDATE candidate_leads SET batch_number = ?, batch_unlocked = ?, updated_at = updated_at WHERE id = ?');
   let previousComplete = true;
@@ -478,9 +482,14 @@ function recomputeFreelancerBatches(userId: string): void {
 
 function dailyAssignedCount(userId: string, excludeSharedPool = true): number {
   const sql = excludeSharedPool
-    ? "SELECT COUNT(*) as cnt FROM candidate_leads WHERE assigned_to = ? AND date(assigned_at) = date('now') AND COALESCE(lead_kind, 'team') != 'shared_pool'"
+    ? `SELECT COUNT(*) as cnt FROM candidate_leads WHERE assigned_to = ? AND date(assigned_at) = date('now')
+       AND COALESCE(lead_kind, 'team') != 'shared_pool'
+       AND COALESCE(lead_kind, '') != 'self_referral'
+       AND COALESCE(slot, '') != 'slot3_referral'
+       AND (referred_by IS NULL OR referred_by != ?)`
     : "SELECT COUNT(*) as cnt FROM candidate_leads WHERE assigned_to = ? AND date(assigned_at) = date('now')";
-  return Number((db.prepare(sql).get(userId) as { cnt: number } | undefined)?.cnt || 0);
+  const params = excludeSharedPool ? [userId, userId] : [userId];
+  return Number((db.prepare(sql).get(...params) as { cnt: number } | undefined)?.cnt || 0);
 }
 
 function approvedExtraToday(userId: string): number {
@@ -505,8 +514,12 @@ function leadSlotCapacity(userId: string): number {
 
 function assignedLeadSlotCount(userId: string): number {
   const row = db
-    .prepare("SELECT COUNT(*) as cnt FROM candidate_leads WHERE assigned_to = ? AND COALESCE(lead_kind, 'team') != 'shared_pool'")
-    .get(userId) as { cnt: number } | undefined;
+    .prepare(`SELECT COUNT(*) as cnt FROM candidate_leads WHERE assigned_to = ?
+      AND COALESCE(lead_kind, 'team') != 'shared_pool'
+      AND COALESCE(lead_kind, '') != 'self_referral'
+      AND COALESCE(slot, '') != 'slot3_referral'
+      AND (referred_by IS NULL OR referred_by != ?)`)
+    .get(userId, userId) as { cnt: number } | undefined;
   return Number(row?.cnt || 0);
 }
 
@@ -2331,9 +2344,17 @@ app.get('/api/freelancer/workspace', requireAuth, requireRole('recruiter'), (req
   runAutomation();
   const u = req.user!;
   creditDailyLoginBonus(u);
-  const leads = db
-    .prepare(`${LEAD_SELECT_SQL} WHERE cl.assigned_to = ? AND COALESCE(cl.lead_kind, 'team') != 'shared_pool' ORDER BY cl.batch_number ASC, COALESCE(cl.assigned_at, cl.created_at) ASC`)
+  const isMyReferral = (r: Record<string, unknown>) =>
+    String(r.lead_kind || '') === 'self_referral' ||
+    String(r.slot || '') === 'slot3_referral' ||
+    (r.referred_by ? String(r.referred_by) === u.id : false);
+  const isBatchLead = (r: Record<string, unknown>) =>
+    String(r.lead_kind || 'team') !== 'shared_pool' && !isMyReferral(r);
+  const allAssigned = db
+    .prepare(`${LEAD_SELECT_SQL} WHERE cl.assigned_to = ? ORDER BY COALESCE(cl.assigned_at, cl.created_at) ASC`)
     .all(u.id) as Array<Record<string, unknown>>;
+  const leads = allAssigned.filter(isBatchLead);
+  const referralLeads = allAssigned.filter((r) => !isBatchLead(r));
   const slotCapacity = leadSlotCapacity(u.id);
   const visibleLeads = leads.slice(0, slotCapacity);
   const poolLeads = db
@@ -2354,6 +2375,7 @@ app.get('/api/freelancer/workspace', requireAuth, requireRole('recruiter'), (req
 
   res.json({
     leads: visibleLeads.map((r) => maskLeadContact(enrichLeadRow(r))),
+    referralLeads: referralLeads.map((r) => maskLeadContact(enrichLeadRow(r))),
     poolLeads: poolLeads.map((r) => maskLeadContact(enrichLeadRow(r))),
     slots: { used: visibleLeads.length, capacity: slotCapacity, hidden: leads.length - visibleLeads.length },
     dailyUsed: dailyAssignedCount(u.id),
