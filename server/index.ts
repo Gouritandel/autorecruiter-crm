@@ -2354,7 +2354,7 @@ app.get('/api/freelancer/workspace', requireAuth, requireRole('recruiter'), (req
     .prepare(`${LEAD_SELECT_SQL} WHERE cl.assigned_to = ? ORDER BY COALESCE(cl.assigned_at, cl.created_at) ASC`)
     .all(u.id) as Array<Record<string, unknown>>;
   const leads = allAssigned.filter(isBatchLead);
-  const referralLeads = allAssigned.filter((r) => !isBatchLead(r));
+  const referralLeads = allAssigned.filter(isMyReferral);
   const slotCapacity = leadSlotCapacity(u.id);
   const visibleLeads = leads.slice(0, slotCapacity);
   const poolLeads = db
