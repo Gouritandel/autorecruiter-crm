@@ -5,7 +5,6 @@ import {
   ArrowLeftRight,
   Briefcase,
   CheckCircle2,
-  Clock,
   FileSpreadsheet,
   Gift,
   GitBranch,
@@ -29,13 +28,13 @@ import {
   LEAD_STATUSES,
   SLOT_LABELS,
   type CandidateLead,
-  type DistributionSummary,
   type FollowUp,
   type JobOpening,
   type LeadCirculation,
   type LeadClassification,
   type LeadRequest,
   type LeadSlot,
+  type LeadStatus,
   type LeadTransfer,
   type LeadUploadRow,
   type PortalNotification,
@@ -100,6 +99,8 @@ export function TeamLeadDashboard() {
   const [leadRequests, setLeadRequests] = useState<LeadRequest[]>([]);
   const [leadTransfers, setLeadTransfers] = useState<LeadTransfer[]>([]);
   const [teamActivity, setTeamActivity] = useState<TeamActivityItem[]>([]);
+  const [actDateFilter, setActDateFilter] = useState('');
+  const [actRecruiterFilter, setActRecruiterFilter] = useState('all');
   const [sharedPool, setSharedPool] = useState<CandidateLead[]>([]);
   const [circulationTargets, setCirculationTargets] = useState<
     Array<{
@@ -136,9 +137,6 @@ export function TeamLeadDashboard() {
   const [dragActive, setDragActive] = useState(false);
   const [batchName, setBatchName] = useState(`Batch ${new Date().toISOString().slice(0, 10)}`);
   const [importing, setImporting] = useState(false);
-  const [distributing, setDistributing] = useState(false);
-  const [enforceDailyCap, setEnforceDailyCap] = useState(true);
-  const [distributionResult, setDistributionResult] = useState<DistributionSummary | null>(null);
   const [jobForm, setJobForm] = useState({
     title: '',
     department: 'Sales & Operations',
@@ -263,24 +261,19 @@ export function TeamLeadDashboard() {
   );
 
   const navItems: NavItem[] = [
-    { id: 'overview', label: 'Team Overview', icon: LayoutDashboard },
-    { id: 'upload', label: 'Upload & Auto-Distribute', icon: Upload, badge: unassignedCount > 0 ? unassignedCount : undefined },
-    { id: 'pipeline', label: 'Team Leads & Assign', icon: GitBranch, badge: leads.length },
-    { id: 'approvals', label: 'Requests & Transfers', icon: CheckCircle2, badge: leadRequests.filter((r) => r.status === 'pending').length + leadTransfers.filter((t) => t.status === 'pending').length },
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'upload', label: 'Upload', icon: Upload, badge: unassignedCount > 0 ? unassignedCount : undefined },
+    { id: 'pipeline', label: 'My Work', icon: GitBranch, badge: leads.length },
     { id: 'updates', label: 'Team Updates', icon: Activity },
-    { id: 'referrals', label: 'Referrals', icon: Gift, badge: referralLeads.length },
     { id: 'announcements', label: 'Announcements', icon: Megaphone, badge: announcements.filter((a) => a.is_active).length },
-    { id: 'circulation', label: 'Slot 2 Cross-Client Pool', icon: ArrowLeftRight, badge: slot2Leads.length },
-    { id: 'pool', label: 'Shared Pending Pool', icon: Users, badge: sharedPool.length },
     { id: 'jobs', label: 'Client Roles & JDs', icon: Briefcase, badge: jobs.filter((j) => j.status === 'open').length },
-    { id: 'team', label: 'Team & 10/Day Quotas', icon: Users, badge: teamUsers.length },
-    { id: 'attendance', label: 'Attendance & Hours', icon: Clock, badge: workSessions?.totals.activeNow || undefined },
+    { id: 'team', label: 'Team & Targets', icon: Users, badge: teamUsers.length },
+    { id: 'referrals', label: 'Referrals', icon: Gift, badge: referralLeads.length },
   ];
 
   const processUploadedFile = async (file: File) => {
     setBatchName(file.name.replace(/\.[^.]+$/, ''));
     setErrorMsg(null);
-    setDistributionResult(null);
     try {
       const extracted = await extractAndCleanCandidateFile(file);
       if (extracted.cleanedRows.length === 0) {
@@ -347,7 +340,7 @@ export function TeamLeadDashboard() {
     if (file) await processUploadedFile(file);
   };
 
-  const handleImportCleanLeads = async (autoDistributeImmediately = false) => {
+  const handleImportCleanLeads = async () => {
     if (!primaryTeam) return;
     const validRows = previewRows
       .filter((r) => r.dupStatus === 'valid')
@@ -370,17 +363,7 @@ export function TeamLeadDashboard() {
         sourceBatch: batchName,
       });
 
-      if (autoDistributeImmediately && res.insertedIds.length > 0) {
-        const summary = await portalApi.distributeLeadsByLanguage(primaryTeam.id, res.insertedIds, enforceDailyCap);
-        setDistributionResult(summary);
-        showToast(
-          `Extracted & cleaned ${res.insertedCount} leads → Auto-distributed ${summary.assigned_count} equally by language${
-            summary.skipped_quota_count ? ` (${summary.skipped_quota_count} held at daily quota)` : ''
-          }.`
-        );
-      } else {
-        showToast(`Extracted & imported ${res.insertedCount} clean leads ready for auto-distribution.`);
-      }
+      showToast(`Extracted & imported ${res.insertedCount} clean leads. Assign them from the My Work tab.`);
 
       setPreviewRows([]);
       setExtractionReport(null);
@@ -392,23 +375,13 @@ export function TeamLeadDashboard() {
     }
   };
 
-  const handleAutoDistribute = async () => {
-    if (!primaryTeam) return;
-    setDistributing(true);
-    setErrorMsg(null);
+  const handleTlStatusChange = async (leadId: string, status: LeadStatus) => {
     try {
-      const summary = await portalApi.distributeLeadsByLanguage(primaryTeam.id, undefined, enforceDailyCap);
-      setDistributionResult(summary);
-      showToast(
-        `Distributed ${summary.assigned_count} leads equally${
-          summary.skipped_quota_count ? ` (${summary.skipped_quota_count} held for next day due to 10/day cap)` : ''
-        }.`
-      );
+      await portalApi.updateLeadStatus(leadId, { status });
+      showToast(`Status updated to ${status}.`);
       await loadAll();
     } catch (err) {
       setErrorMsg((err as Error).message);
-    } finally {
-      setDistributing(false);
     }
   };
 
@@ -816,7 +789,7 @@ export function TeamLeadDashboard() {
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        onClick={() => handleImportCleanLeads(false)}
+                        onClick={() => handleImportCleanLeads()}
                         disabled={importing || validPreviewCount === 0}
                         className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-[#0a192f] hover:bg-slate-100 disabled:opacity-50"
                       >
@@ -824,12 +797,12 @@ export function TeamLeadDashboard() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleImportCleanLeads(true)}
+                        onClick={() => handleImportCleanLeads()}
                         disabled={importing || validPreviewCount === 0}
                         className="inline-flex items-center gap-1.5 rounded-lg bg-[#0a192f] px-4 py-2 text-xs font-semibold text-white hover:bg-[#112240] disabled:opacity-50"
                       >
                         <Sparkles className="h-3.5 w-3.5" />
-                        {importing ? 'Processing...' : `Import & Auto-Distribute (${validPreviewCount})`}
+                        {importing ? 'Processing...' : `Import Leads (${validPreviewCount})`}
                       </button>
                     </div>
                   </div>
@@ -888,35 +861,24 @@ export function TeamLeadDashboard() {
               )}
             </div>
 
-            {/* Auto-Distribution Control Card */}
+            {/* Unassigned Leads Card */}
             <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-xs xl:col-span-5">
               <div className="flex items-center justify-between">
                 <h3 className="font-display text-base font-bold text-[#0a192f]">
-                  Language-Compatible Equal Distribution
+                  Unassigned Leads
                 </h3>
                 <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-bold text-blue-700">
                   {unassignedCount} Unassigned
                 </span>
               </div>
               <p className="text-xs leading-relaxed text-slate-600">
-                Distributes unassigned leads for{' '}
+                Imported leads for{' '}
                 <span className="font-semibold text-[#0a192f]">
                   {primaryTeam?.client_name || primaryTeam?.name}
                 </span>{' '}
-                equally across language-compatible recruiters (default{' '}
-                <span className="font-semibold">{primaryTeam?.daily_recruiter_quota || 10} leads/recruiter/day</span>,
-                pending leads carry over for{' '}
-                <span className="font-semibold">{primaryTeam?.carryover_days || 2} days</span>).
+                stay unassigned until you assign them manually from the{' '}
+                <span className="font-semibold">Team Leads &amp; Assign</span> tab.
               </p>
-
-              <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={enforceDailyCap}
-                  onChange={(e) => setEnforceDailyCap(e.target.checked)}
-                />
-                <span>Enforce daily recruiter quota cap ({primaryTeam?.daily_recruiter_quota || 10}/day)</span>
-              </label>
 
               <div className="rounded-xl border border-slate-100 bg-slate-50 p-3.5 text-xs">
                 <p className="font-bold text-[#0a192f]">Active Recruiters ({teamUsers.filter((u) => u.is_active).length})</p>
@@ -932,15 +894,6 @@ export function TeamLeadDashboard() {
                 </div>
               </div>
 
-              <button
-                onClick={handleAutoDistribute}
-                disabled={distributing || unassignedCount === 0}
-                className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0a192f] py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[#112240] disabled:opacity-50"
-              >
-                <Sparkles className="h-4 w-4" />
-                {distributing ? 'Distributing Leads...' : `Auto-Distribute ${unassignedCount} Unassigned Leads`}
-              </button>
-
               {expiredCarryoverCount > 0 && (
                 <button
                   onClick={handleRecycleExpired}
@@ -949,26 +902,6 @@ export function TeamLeadDashboard() {
                   <RefreshCw className="h-3.5 w-3.5" />
                   Recycle {expiredCarryoverCount} Expired 2-Day Carryover Leads
                 </button>
-              )}
-
-              {distributionResult && (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-xs">
-                  <p className="font-bold text-emerald-900">
-                    Distribution Summary: {distributionResult.assigned_count} assigned,{' '}
-                    {distributionResult.unmatched_count} unmatched
-                    {distributionResult.skipped_quota_count ? `, ${distributionResult.skipped_quota_count} held at 10/day cap` : ''}
-                  </p>
-                  <div className="mt-2.5 space-y-1.5">
-                    {Object.entries(distributionResult.per_recruiter).map(([id, info]) => (
-                      <div key={id} className="flex items-center justify-between rounded-lg bg-white px-3 py-1.5">
-                        <span className="font-semibold text-[#0a192f]">{info.recruiter_name}</span>
-                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-bold text-emerald-800">
-                          +{info.count} leads
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
               )}
             </div>
           </div>
@@ -1084,6 +1017,15 @@ export function TeamLeadDashboard() {
                 <FileSpreadsheet className="h-3.5 w-3.5" />
                 Export Excel ({filteredLeads.length})
               </button>
+              <button
+                type="button"
+                onClick={() => exportTeamLeadsExcel(filteredLeads.filter((l) => l.status === 'Interview Scheduled'))}
+                disabled={filteredLeads.filter((l) => l.status === 'Interview Scheduled').length === 0}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-violet-300 bg-violet-50 px-3.5 py-1.5 text-xs font-semibold text-violet-700 hover:bg-violet-100 disabled:opacity-40"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                Scheduled ({filteredLeads.filter((l) => l.status === 'Interview Scheduled').length})
+              </button>
             </div>
           </div>
 
@@ -1172,6 +1114,17 @@ export function TeamLeadDashboard() {
                         </td>
                         <td className="px-3 py-2.5">
                           <StatusBadge status={l.status} />
+                          <select
+                            value=""
+                            onChange={(e) => {
+                              if (e.target.value) handleTlStatusChange(l.id, e.target.value as LeadStatus);
+                            }}
+                            className="mt-1 w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px] font-semibold text-slate-600 focus:border-blue-500 focus:outline-none"
+                          >
+                            <option value="">Update status…</option>
+                            <option value="Submitted to Client">Submitted to Client</option>
+                            <option value="Selected">Selected</option>
+                          </select>
                         </td>
                         <td className="px-3 py-2.5 text-[11px] text-slate-500">
                           {expMs === null
@@ -1266,14 +1219,41 @@ export function TeamLeadDashboard() {
       )}
 
       {/* TAB: TEAM UPDATES (recruiter lead updates feed) */}
-      {activeTab === 'updates' && (
+      {activeTab === 'updates' && (() => {
+        const activityRecruiters = Array.from(new Set(teamActivity.map((a) => a.actor).filter(Boolean))).sort();
+        const filteredActivity = teamActivity.filter((a) => {
+          if (actRecruiterFilter !== 'all' && a.actor !== actRecruiterFilter) return false;
+          if (actDateFilter && !a.at.startsWith(actDateFilter)) return false;
+          return true;
+        });
+        return (
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-          <div className="mb-4">
-            <h3 className="flex items-center gap-2 font-display text-sm font-bold text-[#0a192f]"><Activity className="h-4 w-4 text-blue-600" /> Team Updates</h3>
-            <p className="mt-0.5 text-xs text-slate-500">Latest status changes and call remarks from recruiters under your teams.</p>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="flex items-center gap-2 font-display text-sm font-bold text-[#0a192f]"><Activity className="h-4 w-4 text-blue-600" /> Team Updates</h3>
+              <p className="mt-0.5 text-xs text-slate-500">Latest status changes and call remarks from recruiters under your teams.</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="date"
+                value={actDateFilter}
+                onChange={(e) => setActDateFilter(e.target.value)}
+                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium"
+              />
+              <select
+                value={actRecruiterFilter}
+                onChange={(e) => setActRecruiterFilter(e.target.value)}
+                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium"
+              >
+                <option value="all">All Recruiters</option>
+                {activityRecruiters.map((r) => (
+                  <option key={r} value={r}>{r}</option>
+                ))}
+              </select>
+            </div>
           </div>
           <div className="space-y-2">
-            {teamActivity.map((a) => (
+            {filteredActivity.map((a) => (
               <button
                 key={a.id}
                 type="button"
@@ -1282,6 +1262,9 @@ export function TeamLeadDashboard() {
               >
                 <span className={`mt-0.5 shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${a.kind === 'status' ? 'bg-blue-50 text-blue-700' : 'bg-violet-50 text-violet-700'}`}>
                   {a.kind === 'status' ? 'Status' : 'Remark'}
+                </span>
+                <span className={`mt-0.5 shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${a.source === 'Referral' ? 'bg-fuchsia-50 text-fuchsia-700' : 'bg-slate-100 text-slate-600'}`}>
+                  {a.source || 'Assigned Lead'}
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center justify-between gap-1">
@@ -1297,12 +1280,13 @@ export function TeamLeadDashboard() {
                 </div>
               </button>
             ))}
-            {teamActivity.length === 0 && (
-              <p className="py-10 text-center text-xs text-slate-500">No updates yet from your team recruiters.</p>
+            {filteredActivity.length === 0 && (
+              <p className="py-10 text-center text-xs text-slate-500">{teamActivity.length === 0 ? 'No updates yet from your team recruiters.' : 'No updates match the selected filters.'}</p>
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* TAB: ANNOUNCEMENTS */}
       {activeTab === 'announcements' && (
@@ -1533,7 +1517,7 @@ export function TeamLeadDashboard() {
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="font-display text-sm font-bold text-[#0a192f]">Shared Lead Pool — Pending & Unclaimed</h3>
+              <h3 className="font-display text-sm font-bold text-[#0a192f]">Slot 2 — Pending & Unclaimed</h3>
               <p className="text-xs text-slate-500">Pending candidates move here after the configured working-day window. Freelancers claim exclusively.</p>
             </div>
             <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">{sharedPool.length} available</span>
@@ -1561,7 +1545,7 @@ export function TeamLeadDashboard() {
                       <span className="rounded bg-blue-50 px-2 py-0.5 font-semibold text-blue-700">{l.preferred_language}</span>{' '}
                       <span className="text-slate-500">• {l.city}</span>
                     </td>
-                    <td className="px-3 py-2.5 text-slate-600">{l.client_name || l.team_name || 'Shared Pool'}</td>
+                    <td className="px-3 py-2.5 text-slate-600">{l.client_name || l.team_name || 'Slot 2'}</td>
                     <td className="px-3 py-2.5 text-slate-500">{l.pending_since ? formatRelativeTime(l.pending_since) : '—'}</td>
                     <td className="px-3 py-2.5 font-semibold text-amber-700">{l.call_count ?? 0}</td>
                     <td className="max-w-xs truncate px-3 py-2.5 text-slate-600">{l.last_remark || '—'}</td>
@@ -1812,7 +1796,7 @@ export function TeamLeadDashboard() {
           <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-4 space-y-4">
             <div className="flex items-center gap-2">
               <Target className="h-4 w-4 text-blue-600" />
-              <h3 className="font-display text-sm font-bold text-[#0a192f]">Team & 10/Day Quota Settings</h3>
+              <h3 className="font-display text-sm font-bold text-[#0a192f]">Team & Daily Target Settings</h3>
             </div>
             <p className="text-xs text-slate-500">
               Configure daily team calls and per-recruiter daily lead allocation for{' '}

@@ -8,6 +8,7 @@ export const LEAD_STATUSES = [
   'Not Interested',
   'Follow-up',
   'Interview Scheduled',
+  'Submitted to Client',
   'Selected',
   'Offer Released',
   'Joined',
@@ -267,6 +268,7 @@ export interface TeamActivityItem {
   lead_name: string;
   lead_status: string;
   actor: string;
+  source: string;
   title: string;
   detail: string;
   at: string;

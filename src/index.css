@@ -141,6 +141,13 @@
 .nt-ring {width:108px;height:108px;border-radius:50%;display:grid;place-items:center;flex-shrink:0;}
 .nt-ring>div {width:88px;height:88px;border-radius:50%;background:#352c70;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:25px;font-weight:800;}
 .nt-ring small {font-size:10px;font-weight:500;color:#ddd6fe;}
+.nt-mission-sm {padding:14px 20px;border-radius:16px;gap:16px;}
+.nt-mission-sm h2 {font-size:clamp(15px,1.6vw,20px);margin:2px 0;}
+.nt-mission-sm .nt-eyebrow {font-size:9px;}
+.nt-mission-sm .nt-steps {margin-top:10px;gap:6px;}
+.nt-mission-sm .nt-steps span {width:26px;height:26px;border-radius:8px;font-size:11px;}
+.nt-mission-sm .nt-ring {width:72px;height:72px;}
+.nt-mission-sm .nt-ring>div {width:58px;height:58px;font-size:17px;}
 .nt-celebrate {position:relative;overflow:hidden;background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;padding:16px;border-radius:14px;font-weight:700;}
 .nt-celebrate button {float:right;}.nt-celebrate i {position:absolute;top:-10px;width:7px;height:12px;pointer-events:none;animation:nt-confetti 1.5s ease-in both;}
 @keyframes nt-confetti {to {transform:translateY(110px) rotate(540deg);opacity:0;}}

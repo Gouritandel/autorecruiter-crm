@@ -8,6 +8,7 @@ export const STATUS_BADGE_MAP: Record<LeadStatus, { bg: string; text: string; do
   'Not Interested': { bg: 'bg-zinc-100', text: 'text-zinc-600', dot: 'bg-zinc-400', border: 'border-zinc-200' },
   'Follow-up': { bg: 'bg-amber-50', text: 'text-amber-700', dot: 'bg-amber-500', border: 'border-amber-200' },
   'Interview Scheduled': { bg: 'bg-violet-50', text: 'text-violet-700', dot: 'bg-violet-600', border: 'border-violet-200' },
+  'Submitted to Client': { bg: 'bg-orange-50', text: 'text-orange-700', dot: 'bg-orange-500', border: 'border-orange-200' },
   Selected: { bg: 'bg-teal-50', text: 'text-teal-700', dot: 'bg-teal-600', border: 'border-teal-200' },
   'Offer Released': { bg: 'bg-cyan-50', text: 'text-cyan-700', dot: 'bg-cyan-600', border: 'border-cyan-200' },
   Joined: { bg: 'bg-emerald-50', text: 'text-emerald-700', dot: 'bg-emerald-600', border: 'border-emerald-200' },

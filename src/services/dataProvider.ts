@@ -6,7 +6,6 @@ import type {
   CandidateLead,
   ClientCompany,
   DashboardMetrics,
-  DistributionSummary,
   DuplicateCheckResult,
   EarningsInsights,
   FollowUp,
@@ -537,21 +536,6 @@ export const portalApi = {
     return apiFetch('/api/teams/circulation-targets');
   },
 
-  async distributeLeadsByLanguage(teamId: string, leadIds?: string[], enforceDailyCap = true): Promise<DistributionSummary> {
-    if (isSupabaseConfigured && supabase) {
-      const { data, error } = await supabase.rpc('distribute_leads_by_language', {
-        p_team_id: teamId,
-        p_lead_ids: leadIds && leadIds.length > 0 ? leadIds : null,
-      });
-      if (error) throw new Error(error.message);
-      return data as DistributionSummary;
-    }
-    return apiFetch<DistributionSummary>('/api/leads/distribute', {
-      method: 'POST',
-      body: JSON.stringify({ teamId, leadIds, enforceDailyCap }),
-    });
-  },
-
   async getSlot2Pool(scope: 'all' | 'other_clients' | 'own_team' = 'all'): Promise<CandidateLead[]> {
     return apiFetch<CandidateLead[]>(`/api/leads/slot2-pool?scope=${scope}`);
   },
@@ -1014,6 +998,10 @@ export const portalApi = {
 
   async getPendingAnnouncements(): Promise<Announcement[]> {
     return apiFetch<Announcement[]>('/api/announcements/pending');
+  },
+
+  async getActiveAnnouncements(): Promise<Announcement[]> {
+    return apiFetch<Announcement[]>('/api/announcements/active');
   },
 
   async ackAnnouncement(id: string): Promise<void> {

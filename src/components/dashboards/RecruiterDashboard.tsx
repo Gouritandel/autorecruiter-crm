@@ -1,10 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ArrowLeftRight,
   CalendarClock,
   CheckCircle2,
   Clock,
-  Layers,
   LayoutDashboard,
   Plus,
   Search,
@@ -29,7 +27,6 @@ import {
   type IncentiveType,
   type JobOpening,
   type LeadClassification,
-  type LeadTransfer,
   type PortalNotification,
   type RecruiterEarning,
 } from '../../types/portal';
@@ -84,18 +81,15 @@ export function RecruiterDashboard() {
   const [followUps, setFollowUps] = useState<FollowUp[]>([]);
   const [notifications, setNotifications] = useState<PortalNotification[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [allAnnouncements, setAllAnnouncements] = useState<Announcement[]>([]);
   const [earnings, setEarnings] = useState<{
     items: RecruiterEarning[];
     summary: { pendingVestingTotal: number; pendingTotal: number; eligibleTotal: number; approvedTotal: number; paidTotal: number };
   }>({ items: [], summary: { pendingVestingTotal: 0, pendingTotal: 0, eligibleTotal: 0, approvedTotal: 0, paidTotal: 0 } });
-  const [transfers, setTransfers] = useState<LeadTransfer[]>([]);
-  const [transferTeams, setTransferTeams] = useState<
-    Array<{ id: string; name: string; region: string; client_name: string; job_title: string }>
-  >([]);
-
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
   const [followUpLeadId, setFollowUpLeadId] = useState<string | null>(null);
   const [drawerFocus, setDrawerFocus] = useState<'followup' | null>(null);
+  const [drawerAction, setDrawerAction] = useState<'follow_up' | ''>('');
   const [viewBatch, setViewBatch] = useState<number | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -108,10 +102,6 @@ export function RecruiterDashboard() {
   const [poolCity, setPoolCity] = useState('all');
   const [poolRegion, setPoolRegion] = useState('all');
   const [claimingId, setClaimingId] = useState<string | null>(null);
-
-  const [requestOpen, setRequestOpen] = useState(false);
-  const [requestNote, setRequestNote] = useState('');
-  const [requesting, setRequesting] = useState(false);
 
   const [refModalOpen, setRefModalOpen] = useState(false);
   const [refError, setRefError] = useState<string | null>(null);
@@ -131,26 +121,20 @@ export function RecruiterDashboard() {
     remark: '',
   });
 
-  const [transferTarget, setTransferTarget] = useState<CandidateLead | null>(null);
-  const [transferTeamId, setTransferTeamId] = useState('');
-  const [transferNote, setTransferNote] = useState('');
-  const [transferring, setTransferring] = useState(false);
-
   // PII protection: at most ONE revealed contact at a time, never persisted
   const [revealedContact, setRevealedContact] = useState<{ leadId: string; phone: string; email: string } | null>(null);
   const [contactBusy, setContactBusy] = useState(false);
 
   const loadAll = useCallback(async () => {
-    const [ws, pool, jb, fu, nt, er, tr, teams, ann, myTeams] = await Promise.all([
+    const [ws, pool, jb, fu, nt, er, ann, allAnn, myTeams] = await Promise.all([
       portalApi.getFreelancerWorkspace(),
       portalApi.getSharedPool({}),
       portalApi.getJobs(),
       portalApi.getFollowUps(),
       portalApi.getNotifications(),
       portalApi.getEarnings(),
-      portalApi.getLeadTransfers(),
-      portalApi.getTransferTeams(),
       portalApi.getPendingAnnouncements().catch(() => [] as Announcement[]),
+      portalApi.getActiveAnnouncements().catch(() => [] as Announcement[]),
       portalApi.getTeams().catch(() => []),
     ]);
     setWorkspace(ws);
@@ -159,9 +143,8 @@ export function RecruiterDashboard() {
     setFollowUps(fu);
     setNotifications(nt);
     setEarnings(er);
-    setTransfers(tr);
-    setTransferTeams(teams);
     setAnnouncements(ann);
+    setAllAnnouncements(allAnn);
     setRefResumeRequired(Boolean(myTeams[0]?.resume_required));
   }, []);
 
@@ -173,6 +156,7 @@ export function RecruiterDashboard() {
   useEffect(() => {
     const timer = setInterval(() => {
       portalApi.getPendingAnnouncements().then(setAnnouncements).catch(() => undefined);
+      portalApi.getActiveAnnouncements().then(setAllAnnouncements).catch(() => undefined);
     }, 60_000);
     return () => clearInterval(timer);
   }, []);
@@ -203,10 +187,10 @@ export function RecruiterDashboard() {
 
   // Close any open modal/drawer when switching tabs
   useEffect(() => {
-    setRequestOpen(false);
     setRefModalOpen(false);
-    setTransferTarget(null);
     setSelectedLeadId(null);
+    setDrawerAction('');
+    setDrawerFocus(null);
   }, [activeTab]);
 
   useEffect(() => {
@@ -309,18 +293,17 @@ export function RecruiterDashboard() {
 
   const followUpCandidates = useMemo(() => {
     const terminal = new Set(['Joined', 'Selected', 'Offer Released', 'Rejected', 'Not Interested']);
-    const all = [...leads, ...claimedPoolLeads].filter((l) => !terminal.has(l.status));
-    const needsFollowUp = (l: CandidateLead) => l.status === 'Follow-up' || Boolean(l.next_follow_up_at);
-    return all.sort((a, b) => {
-      const diff = Number(needsFollowUp(b)) - Number(needsFollowUp(a));
-      if (diff !== 0) return diff;
-      return (a.next_follow_up_at || '9999').localeCompare(b.next_follow_up_at || '9999') || a.full_name.localeCompare(b.full_name);
-    });
+    return [...leads, ...claimedPoolLeads]
+      .filter((l) => !terminal.has(l.status) && (l.status === 'Follow-up' || Boolean(l.next_follow_up_at)))
+      .sort((a, b) => (a.next_follow_up_at || '9999').localeCompare(b.next_follow_up_at || '9999') || a.full_name.localeCompare(b.full_name));
   }, [leads, claimedPoolLeads]);
 
   const activeBatch = useMemo(() => {
     return batches.find((b) => b.unlocked && b.processed < b.total) || null;
   }, [batches]);
+
+  // Locked batches are hidden entirely — they appear only after the previous batch is finished
+  const visibleBatches = useMemo(() => batches.filter((b) => b.unlocked), [batches]);
 
   const completedBatches = batches.filter(b => b.total > 0 && b.processed >= b.total).length;
   const [celebrate, setCelebrate] = useState(false);
@@ -335,9 +318,12 @@ export function RecruiterDashboard() {
       return () => window.clearTimeout(timer);
     }
   }, [workspace, completedBatches]);
-  const displayBatchNumber = viewBatch ?? activeBatch?.batch_number ?? batches[batches.length - 1]?.batch_number ?? 0;
+  const displayBatchNumber =
+    viewBatch && visibleBatches.some((b) => b.batch_number === viewBatch)
+      ? viewBatch
+      : activeBatch?.batch_number ?? visibleBatches[visibleBatches.length - 1]?.batch_number ?? 0;
   const displayLeads = useMemo(
-    () => leads.filter((l) => l.batch_number === displayBatchNumber).sort((a, b) => a.full_name.localeCompare(b.full_name)),
+    () => leads.filter((l) => l.batch_number === displayBatchNumber && l.batch_unlocked).sort((a, b) => a.full_name.localeCompare(b.full_name)),
     [leads, displayBatchNumber]
   );
 
@@ -369,11 +355,12 @@ export function RecruiterDashboard() {
   const myReferrals = useMemo(() => leads.filter((l) => l.lead_kind === 'self_referral' || l.slot === 'slot3_referral'), [leads]);
 
   const navItems: NavItem[] = [
-    { id: 'batch', label: 'My 5-Lead Batches', icon: LayoutDashboard, badge: activeBatch ? `${activeBatch.processed}/${activeBatch.total}` : undefined },
-    { id: 'pool', label: 'Shared Lead Pool', icon: Users, badge: sharedPool.length },
-    { id: 'referrals', label: 'Referrals & Transfers', icon: ArrowLeftRight, badge: transfers.filter((t) => t.status === 'pending').length },
+    { id: 'batch', label: 'My Work', icon: LayoutDashboard, badge: activeBatch ? `${activeBatch.processed}/${activeBatch.total}` : undefined },
+    { id: 'pool', label: 'Slot 2', icon: Users, badge: sharedPool.length },
+    { id: 'referrals', label: 'Referrals', icon: Users, badge: myReferrals.length },
     { id: 'wallet', label: 'Wallet & Incentives', icon: Wallet, badge: earnings.items.length },
     { id: 'followups', label: 'Follow-up Calendar', icon: CalendarClock, badge: pendingFollowUps.length },
+    { id: 'announcements', label: 'Announcements', icon: Megaphone, badge: announcements.length || undefined },
   ];
 
   const showToast = (msg: string) => {
@@ -391,22 +378,6 @@ export function RecruiterDashboard() {
       showToast((err as Error).message);
     } finally {
       setClaimingId(null);
-    }
-  };
-
-  const handleRequestMore = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setRequesting(true);
-    try {
-      await portalApi.requestMoreLeads(workspace?.batchSize || 5, requestNote);
-      setRequestOpen(false);
-      setRequestNote('');
-      showToast('Lead request submitted for Team Lead approval.');
-      await loadAll();
-    } catch (err) {
-      showToast((err as Error).message);
-    } finally {
-      setRequesting(false);
     }
   };
 
@@ -481,24 +452,6 @@ export function RecruiterDashboard() {
     }
   };
 
-  const handleTransfer = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!transferTarget || !transferTeamId) return;
-    setTransferring(true);
-    try {
-      await portalApi.transferLead(transferTarget.id, transferTeamId, transferNote);
-      setTransferTarget(null);
-      setTransferTeamId('');
-      setTransferNote('');
-      showToast('Transfer request sent to the destination team lead for approval.');
-      await loadAll();
-    } catch (err) {
-      showToast((err as Error).message);
-    } finally {
-      setTransferring(false);
-    }
-  };
-
   const walletPending = earnings.summary.pendingTotal || earnings.summary.pendingVestingTotal;
   const incentiveAmounts = workspace?.incentiveAmounts;
 
@@ -565,7 +518,7 @@ export function RecruiterDashboard() {
   };
 
   const renderLeadCard = (lead: CandidateLead, locked = false) => (
-    <div key={lead.id} className={`rounded-xl border bg-white p-4 shadow-xs ${locked ? 'border-slate-200 opacity-70' : 'border-slate-200'}`}>
+    <div className={`rounded-xl border bg-white p-4 shadow-xs ${locked ? 'border-slate-200 opacity-70' : 'border-slate-200'}`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <button onClick={() => setSelectedLeadId(lead.id)} className="text-left font-display text-sm font-bold text-[#0a192f] hover:text-blue-700">
@@ -580,7 +533,7 @@ export function RecruiterDashboard() {
             </span>
             <span className="rounded-full bg-blue-50 px-2 py-0.5 text-blue-700 ring-1 ring-blue-200">{lead.preferred_language}</span>
             {lead.batch_number > 0 && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-600 ring-1 ring-slate-200">Batch {lead.batch_number}</span>}
-            {lead.lead_kind === 'shared_pool' && <span className="rounded-full bg-violet-50 px-2 py-0.5 text-violet-700 ring-1 ring-violet-200">Pool Claim</span>}
+            {lead.lead_kind === 'shared_pool' && <span className="rounded-full bg-violet-50 px-2 py-0.5 text-violet-700 ring-1 ring-violet-200">Slot 2</span>}
             {lead.do_not_contact && <span className="rounded-full bg-rose-50 px-2 py-0.5 text-rose-700 ring-1 ring-rose-200">DNC</span>}
           </div>
         </div>
@@ -604,27 +557,15 @@ export function RecruiterDashboard() {
         </button>
         <button
           onClick={() => {
-            setFollowUpLeadId(lead.id);
-            setSelectedLeadId(null);
-            setActiveTab('followups');
+            setDrawerAction('follow_up');
+            setDrawerFocus(null);
+            setSelectedLeadId(lead.id);
           }}
           disabled={locked}
           className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-40"
         >
           <Clock className="h-3.5 w-3.5" /> Follow-up
         </button>
-        {!locked && lead.lead_kind !== 'shared_pool' && (
-          <button
-            onClick={() => {
-              setTransferTarget(lead);
-              setTransferTeamId('');
-              setTransferNote('');
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-3 py-1.5 text-[11px] font-semibold text-violet-700 hover:bg-violet-100"
-          >
-            <ArrowLeftRight className="h-3.5 w-3.5" /> Transfer
-          </button>
-        )}
       </div>
     </div>
   );
@@ -655,14 +596,6 @@ export function RecruiterDashboard() {
             Today: {workspace?.dailyUsed ?? 0}/{workspace?.dailyLimit ?? 10} leads
           </span>
           <button
-            onClick={() => setRequestOpen(true)}
-            disabled={Boolean(workspace?.pendingRequest)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0a192f] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#112240] disabled:opacity-50"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            {workspace?.pendingRequest ? 'Request Pending' : `Request +${workspace?.batchSize ?? 5} Leads`}
-          </button>
-          <button
             onClick={() => { setRefResume(null); setRefError(null); setRefModalOpen(true); }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-50"
           >
@@ -677,41 +610,31 @@ export function RecruiterDashboard() {
 
       {activeTab === 'batch' && workspace && (
         <div className="space-y-4">
-          <section className="nt-mission"><div><p className="nt-eyebrow">BATCH MISSION</p><h2>{activeBatch ? `Batch ${activeBatch.batch_number} · Keep going!` : batches.length ? 'All assigned batches processed' : 'Ready for your first batch?'}</h2><p>{completedBatches} completed {completedBatches === 1 ? 'batch' : 'batches'} · Every candidate deserves a great experience.</p><div className="nt-steps">{Array.from({length: activeBatch?.total ?? workspace.batchSize ?? 5}, (_, i) => <span key={i} className={i < (activeBatch?.processed ?? 0) ? 'done' : ''}>{i < (activeBatch?.processed ?? 0) ? '✓' : i+1}</span>)}</div></div><div className="nt-ring" style={{background: `conic-gradient(#a7f3d0 ${(activeBatch ? activeBatch.processed / Math.max(1, activeBatch.total) : batches.length ? 1 : 0)*100}%, #ffffff24 0)`}}><div>{activeBatch ? `${activeBatch.processed}/${activeBatch.total}` : batches.length ? '✓' : '0'}<small>Processed</small></div></div></section>
           {celebrate && <div className="nt-celebrate" role="status">🎉 Batch completed! Great work.<button onClick={() => setCelebrate(false)} aria-label="Dismiss celebration">×</button>{Array.from({length: 20}, (_, i) => <i key={i} style={{left: `${i*5}%`, animationDelay: `${i%5*0.09}s`, background: ['#a78bfa','#34d399','#fbbf24','#60a5fa'][i%4]}}/>)}</div>}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
-            <KpiCard label="Current Batch" value={activeBatch ? `${activeBatch.processed}/${activeBatch.total}` : 'Complete'} subtitle={activeBatch ? `Batch ${activeBatch.batch_number} unlocked` : 'All batches processed'} icon={Layers} accent="navy" progress={activeBatch ? (activeBatch.processed / Math.max(1, activeBatch.total)) * 100 : 100} />
-            <KpiCard label="Daily Lead Usage" value={`${workspace.dailyUsed}/${workspace.dailyLimit}`} subtitle="Default 10 leads/day" icon={UserCheck} accent="blue" progress={(workspace.dailyUsed / Math.max(1, workspace.dailyLimit)) * 100} />
-            <KpiCard label="Pending Follow-ups" value={pendingFollowUps.length} subtitle="Calls and reminders due" icon={CalendarClock} accent="amber" />
-            <KpiCard label="Claimed Pool Leads" value={claimedPoolLeads.length} subtitle="Unlimited pool handling" icon={Users} accent="violet" />
-            <KpiCard label="Wallet Balance" value={`₹${(walletPending + earnings.summary.eligibleTotal + earnings.summary.approvedTotal + earnings.summary.paidTotal).toLocaleString('en-IN')}`} subtitle={`₹${incentiveAmounts?.regular ?? 500} regular • ₹${incentiveAmounts?.sharedPool ?? 700} pool • ₹${incentiveAmounts?.selfReferral ?? 1000} referral`} icon={Wallet} accent="emerald" />
-          </div>
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-5">
-            {batches.map((b) => (
+            {visibleBatches.map((b) => (
               <button
                 key={b.batch_number}
-                onClick={() => b.unlocked && setViewBatch(b.batch_number)}
-                disabled={!b.unlocked}
+                onClick={() => setViewBatch(b.batch_number)}
                 className={`rounded-xl border p-4 text-left shadow-xs transition ${
                   displayBatchNumber === b.batch_number ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-200' : 'border-slate-200 bg-white hover:border-slate-300'
-                } ${!b.unlocked ? 'opacity-60' : ''}`}
+                }`}
               >
                 <div className="flex items-center justify-between">
                   <p className="font-display text-sm font-bold text-[#0a192f]">Batch {b.batch_number}</p>
-                  {!b.unlocked && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500">Locked</span>}
                 </div>
                 <p className="mt-1 text-xs text-slate-500">
-                  {b.processed}/{b.total} processed • {b.unlocked ? 'Unlocked' : 'Finish previous batch'}
+                  {b.processed}/{b.total} processed
                 </p>
                 <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
                   <div className="h-full rounded-full bg-blue-600" style={{ width: `${(b.processed / Math.max(1, b.total)) * 100}%` }} />
                 </div>
               </button>
             ))}
-            {batches.length === 0 && (
+            {visibleBatches.length === 0 && (
               <div className="rounded-xl border border-dashed border-slate-300 bg-white p-4 text-xs text-slate-500 md:col-span-2 xl:col-span-5">
-                No assigned batches yet. Ask your Team Lead to distribute leads or request more leads after approval.
+                {batches.length > 0 ? 'Finish the current batch to reveal the next one.' : 'No assigned batches yet. Ask your Team Lead to assign leads.'}
               </div>
             )}
           </div>
@@ -735,21 +658,28 @@ export function RecruiterDashboard() {
                 {distinctLanguages.map((l) => <option key={l} value={l}>{l}</option>)}
               </select>
             </div>
-            <span className="text-xs font-semibold text-slate-500">{filteredLeads.length} candidates in batch view</span>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-semibold text-slate-500">
+              <span>{filteredLeads.length} candidates</span>
+              <span>Batch {activeBatch ? `${activeBatch.processed}/${activeBatch.total}` : '—'}</span>
+              <span>Today {workspace.dailyUsed}/{workspace.dailyLimit}</span>
+              <span>Follow-ups {pendingFollowUps.length}</span>
+              <span>Slot2 {claimedPoolLeads.length}</span>
+              <span className="text-emerald-700">₹{(walletPending + earnings.summary.eligibleTotal + earnings.summary.approvedTotal + earnings.summary.paidTotal).toLocaleString('en-IN')}</span>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {filteredLeads.map((lead) => renderLeadCard(lead, !lead.batch_unlocked && lead.lead_kind !== 'shared_pool'))}
+            {filteredLeads.map((lead) => renderLeadCard(lead))}
             {filteredLeads.length === 0 && (
               <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500 xl:col-span-3">
-                No candidates in this batch. Complete the current batch to unlock the next five leads.
+                No candidates in this batch yet.
               </div>
             )}
           </div>
 
           {claimedPoolLeads.length > 0 && (
             <div>
-              <h3 className="mb-3 font-display text-sm font-bold text-[#0a192f]">Claimed Shared-Pool Leads ({claimedPoolLeads.length})</h3>
+              <h3 className="mb-3 font-display text-sm font-bold text-[#0a192f]">Claimed Slot 2 Leads ({claimedPoolLeads.length})</h3>
               <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">{claimedPoolLeads.map((lead) => renderLeadCard(lead))}</div>
             </div>
           )}
@@ -761,7 +691,7 @@ export function RecruiterDashboard() {
           <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="font-display text-base font-bold text-[#0a192f]">Shared Lead Pool</h3>
+                <h3 className="font-display text-base font-bold text-[#0a192f]">Slot 2</h3>
                 <p className="mt-1 text-xs text-slate-500">Claim leads exclusively across teams. Call history and consent status are visible before claiming.</p>
               </div>
               <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">{sharedPool.length} available</span>
@@ -786,7 +716,6 @@ export function RecruiterDashboard() {
                     <p className="mt-0.5 text-xs text-slate-500">{renderContactChip(lead)} • {lead.city} • {lead.education}</p>
                     <div className="mt-2 flex flex-wrap gap-1.5 text-[10px] font-semibold">
                       <span className="rounded-full bg-blue-50 px-2 py-0.5 text-blue-700 ring-1 ring-blue-200">{lead.preferred_language}</span>
-                      <span className="rounded-full bg-amber-50 px-2 py-0.5 text-amber-800 ring-1 ring-amber-200">{lead.call_count ?? 0} prior calls</span>
                       <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-600 ring-1 ring-slate-200">Pending {lead.pending_since ? formatRelativeTime(lead.pending_since) : ''}</span>
                     </div>
                   </div>
@@ -795,7 +724,7 @@ export function RecruiterDashboard() {
                 <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] text-slate-600 sm:grid-cols-4">
                   <span>Occupation: {lead.occupation || '—'}</span>
                   <span>Region: {lead.region || lead.city}</span>
-                  <span>Origin: {lead.client_name || lead.team_name || 'Shared Pool'}</span>
+                  <span>Origin: {lead.client_name || lead.team_name || 'Slot 2'}</span>
                 </div>
                 {lead.last_remark && <p className="mt-2 rounded-lg bg-slate-50 p-2 text-[11px] text-slate-600">History: {lead.last_remark}</p>}
                 <div className="mt-4 flex flex-wrap gap-2">
@@ -807,7 +736,7 @@ export function RecruiterDashboard() {
               </div>
             ))}
             {sharedPool.length === 0 && (
-              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500 xl:col-span-3">No unclaimed pool leads match the current filters.</div>
+              <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500 xl:col-span-3">No unclaimed Slot 2 leads match the current filters.</div>
             )}
           </div>
         </div>
@@ -819,7 +748,7 @@ export function RecruiterDashboard() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-base font-bold text-[#0a192f]">My Referrals</h3>
-                <p className="mt-1 text-xs text-slate-500">Candidates you referred. Conversion pays ₹{incentiveAmounts?.selfReferral ?? 1000} after the {workspace?.retentionDays ?? 60}-day clause. Not a fit for your client? Use "Transfer to Another Client" — you get 30%, the closing recruiter 70%.</p>
+                <p className="mt-1 text-xs text-slate-500">Candidates you referred. Conversion pays ₹{incentiveAmounts?.selfReferral ?? 1000} after the {workspace?.retentionDays ?? 60}-day clause.</p>
               </div>
               <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">{myReferrals.length} referred</span>
             </div>
@@ -846,18 +775,6 @@ export function RecruiterDashboard() {
                   <span>Client: {lead.client_name || '—'}</span>
                 </div>
                 {lead.last_remark && <p className="mt-2 rounded-lg bg-slate-50 p-2 text-[11px] text-slate-600">Latest: {lead.last_remark}</p>}
-                <div className="mt-4 flex justify-end">
-                  <button
-                    onClick={() => {
-                      setTransferTarget(lead);
-                      setTransferTeamId('');
-                      setTransferNote('');
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-3 py-1.5 text-[11px] font-semibold text-violet-700 hover:bg-violet-100"
-                  >
-                    <ArrowLeftRight className="h-3.5 w-3.5" /> Transfer to Another Client
-                  </button>
-                </div>
               </div>
             ))}
             {myReferrals.length === 0 && (
@@ -865,27 +782,10 @@ export function RecruiterDashboard() {
             )}
           </div>
 
-          <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-5">
-              <h3 className="font-display text-sm font-bold text-[#0a192f]">Personal Referral</h3>
-              <p className="mt-1 text-xs text-slate-500">Self-referral conversions earn ₹{incentiveAmounts?.selfReferral ?? 1000} after the configured retention period.</p>
-              <button onClick={() => { setRefResume(null); setRefError(null); setRefModalOpen(true); }} className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[#0a192f] px-4 py-2 text-xs font-semibold text-white"><Plus className="h-3.5 w-3.5" /> Add Personal Referral</button>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-7">
-              <h3 className="font-display text-sm font-bold text-[#0a192f]">Transfer Requests</h3>
-              <div className="mt-3 space-y-2">
-                {transfers.map((t) => (
-                  <div key={t.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs">
-                    <div>
-                      <p className="font-semibold text-[#0a192f]">{t.lead_name} → {t.to_team_name}</p>
-                      <p className="text-[11px] text-slate-500">{t.from_user_name} • {t.note || 'No note'} • {formatRelativeTime(t.created_at)}</p>
-                    </div>
-                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${t.status === 'approved' ? 'bg-emerald-100 text-emerald-800' : t.status === 'rejected' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'}`}>{t.status}</span>
-                  </div>
-                ))}
-                {transfers.length === 0 && <p className="text-xs text-slate-500">No transfer requests yet.</p>}
-              </div>
-            </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+            <h3 className="font-display text-sm font-bold text-[#0a192f]">Personal Referral</h3>
+            <p className="mt-1 text-xs text-slate-500">Self-referral conversions earn ₹{incentiveAmounts?.selfReferral ?? 1000} after the configured retention period.</p>
+            <button onClick={() => { setRefResume(null); setRefError(null); setRefModalOpen(true); }} className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[#0a192f] px-4 py-2 text-xs font-semibold text-white"><Plus className="h-3.5 w-3.5" /> Add Personal Referral</button>
           </div>
         </div>
       )}
@@ -1037,7 +937,7 @@ export function RecruiterDashboard() {
                   <button onClick={() => handleFollowUpDone(lead)} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700">
                     <CheckCircle2 className="h-3.5 w-3.5" /> Mark Done
                   </button>
-                  <button onClick={() => { setDrawerFocus('followup'); setSelectedLeadId(lead.id); }} className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 font-semibold text-blue-700 hover:bg-blue-100">
+                  <button onClick={() => { setDrawerAction('follow_up'); setDrawerFocus('followup'); setSelectedLeadId(lead.id); }} className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 font-semibold text-blue-700 hover:bg-blue-100">
                     Reschedule
                   </button>
                 </div>
@@ -1066,7 +966,7 @@ export function RecruiterDashboard() {
             {followUps.length === 0 && <p className="text-xs text-slate-500">No follow-ups scheduled.</p>}
             {followUpLeadId && !followUps.some((f) => f.lead_id === followUpLeadId) && (
               <p className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-3 text-xs text-slate-500">
-                No follow-up scheduled for this candidate yet. Open the lead from My 5-Lead Batches and use “Schedule Follow-up” in the drawer to create one.
+                No follow-up scheduled for this candidate yet. Open the lead from My Work and use “Schedule Follow-up” in the drawer to create one.
               </p>
             )}
           </div>
@@ -1074,13 +974,46 @@ export function RecruiterDashboard() {
         </div>
       )}
 
-      {requestOpen && (
-        <div className="fixed inset-0 z-50 flex items-start justify-center bg-[#061020]/60 p-4 backdrop-blur-xs" onClick={() => setRequestOpen(false)}>
-          <form onSubmit={handleRequestMore} onClick={(e) => e.stopPropagation()} className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <div><h3 className="font-display text-base font-bold text-[#0a192f]">Request More Leads</h3><p className="text-xs text-slate-500">Ask your Team Lead for an additional batch of {workspace?.batchSize ?? 5} leads.</p></div>
-            <textarea value={requestNote} onChange={(e) => setRequestNote(e.target.value)} rows={3} placeholder="Reason or availability note (optional)" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
-            <div className="flex justify-end gap-2"><button type="button" onClick={() => setRequestOpen(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700">Cancel</button><button type="submit" disabled={requesting} className="rounded-lg bg-[#0a192f] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">{requesting ? 'Submitting...' : 'Submit Request'}</button></div>
-          </form>
+      {activeTab === 'announcements' && (
+        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+          <div className="mb-4 flex items-center gap-2">
+            <Megaphone className="h-4 w-4 text-amber-600" />
+            <div>
+              <h3 className="font-display text-sm font-bold text-[#0a192f]">Team Announcements</h3>
+              <p className="text-[11px] text-slate-500">All announcements from your Team Lead and Admin — they stay here permanently.</p>
+            </div>
+          </div>
+          <div className="space-y-3">
+            {allAnnouncements.map((a) => {
+              const isNew = announcements.some((p) => p.id === a.id);
+              return (
+                <div key={a.id} className={`rounded-xl border p-4 text-xs ${isNew ? 'border-blue-300 bg-blue-50/50' : 'border-slate-200 bg-white'}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-[#0a192f]">{a.title}</span>
+                      {isNew && <span className="rounded-full bg-blue-600 px-2 py-0.5 text-[10px] font-bold text-white">New</span>}
+                    </div>
+                    <span className="text-[11px] text-slate-400">{formatRelativeTime(a.created_at)}</span>
+                  </div>
+                  <p className="mt-1 whitespace-pre-wrap text-slate-600">{a.message}</p>
+                  <p className="mt-2 text-[11px] font-medium text-slate-400">
+                    From {a.created_by_name}{a.team_name ? ` • ${a.team_name}` : ''}
+                  </p>
+                  {isNew && (
+                    <button
+                      onClick={() => handleAckAnnouncement(a.id)}
+                      className="mt-3 rounded-lg bg-[#0a192f] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#16294d]"
+                    >
+                      Mark as Read
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            {allAnnouncements.length === 0 && (
+              <p className="py-10 text-center text-xs text-slate-500">No announcements yet. Updates from your Team Lead will appear here.</p>
+            )}
+          </div>
         </div>
       )}
 
@@ -1092,7 +1025,7 @@ export function RecruiterDashboard() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Candidate Name</label><input required value={refForm.full_name} onChange={(e) => setRefForm({ ...refForm, full_name: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Phone</label><input required value={refForm.phone} onChange={(e) => setRefForm({ ...refForm, phone: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
-              <div><label className="mb-1 block text-xs font-semibold text-slate-700">Email{refResumeRequired ? ' *' : ' (optional)'}</label><input required={refResumeRequired} type="email" value={refForm.email} onChange={(e) => setRefForm({ ...refForm, email: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
+              <div><label className="mb-1 block text-xs font-semibold text-slate-700">Email *</label><input required type="email" value={refForm.email} onChange={(e) => setRefForm({ ...refForm, email: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Language</label><select value={refForm.preferred_language} onChange={(e) => setRefForm({ ...refForm, preferred_language: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs">{COMMON_LANGUAGES.map((l) => <option key={l} value={l}>{l}</option>)}</select></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Education</label><input value={refForm.education} onChange={(e) => setRefForm({ ...refForm, education: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">City</label><input value={refForm.city} onChange={(e) => setRefForm({ ...refForm, city: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
@@ -1124,17 +1057,6 @@ export function RecruiterDashboard() {
             </div>
             <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700"><input type="checkbox" checked={refConsent} onChange={(e) => setRefConsent(e.target.checked)} className="mt-0.5" /><span>I confirm the candidate consented to be contacted and referred.</span></label>
             <div className="flex justify-end gap-2"><button type="button" onClick={() => setRefModalOpen(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700">Cancel</button><button type="submit" className="rounded-lg bg-[#0a192f] px-4 py-2 text-xs font-semibold text-white">Submit Referral</button></div>
-          </form>
-        </div>
-      )}
-
-      {transferTarget && (
-        <div className="fixed inset-0 z-50 flex items-start justify-center bg-[#061020]/60 p-4 backdrop-blur-xs" onClick={() => setTransferTarget(null)}>
-          <form onSubmit={handleTransfer} onClick={(e) => e.stopPropagation()} className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <div><h3 className="font-display text-base font-bold text-[#0a192f]">Transfer Candidate</h3><p className="text-xs text-slate-500">{transferTarget.full_name} • {transferTarget.preferred_language} • {transferTarget.city}</p></div>
-            <div><label className="mb-1 block text-xs font-semibold text-slate-700">Destination Team</label><select required value={transferTeamId} onChange={(e) => setTransferTeamId(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="">Select team...</option>{transferTeams.map((t) => <option key={t.id} value={t.id}>{t.client_name} — {t.name} ({t.job_title})</option>)}</select></div>
-            <div><label className="mb-1 block text-xs font-semibold text-slate-700">Note for Team Lead</label><textarea value={transferNote} onChange={(e) => setTransferNote(e.target.value)} rows={3} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
-            <div className="flex justify-end gap-2"><button type="button" onClick={() => setTransferTarget(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700">Cancel</button><button type="submit" disabled={transferring} className="rounded-lg bg-[#0a192f] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">{transferring ? 'Sending...' : 'Request Transfer'}</button></div>
           </form>
         </div>
       )}
@@ -1187,8 +1109,10 @@ export function RecruiterDashboard() {
         onClose={() => {
           setSelectedLeadId(null);
           setDrawerFocus(null);
+          setDrawerAction('');
         }}
         focusSection={drawerFocus}
+        initialAction={drawerAction || undefined}
         onUpdated={loadAll}
         revealedPhone={revealedContact?.leadId === selectedLeadId ? revealedContact.phone : null}
         revealedEmail={revealedContact?.leadId === selectedLeadId ? revealedContact.email : null}
