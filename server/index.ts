@@ -856,6 +856,15 @@ function enrichLeadRow(row: Record<string, unknown>) {
     assigned_to_name: row.assigned_to_name ? String(row.assigned_to_name) : undefined,
     job_opening_id: row.job_opening_id ? String(row.job_opening_id) : null,
     job_title: row.job_title ? String(row.job_title) : undefined,
+    job_description: row.job_description ? String(row.job_description) : undefined,
+    job_city: row.job_city ? String(row.job_city) : undefined,
+    job_department: row.job_department ? String(row.job_department) : undefined,
+    job_salary_range: row.job_salary_range ? String(row.job_salary_range) : undefined,
+    job_min_education: row.job_min_education ? String(row.job_min_education) : undefined,
+    job_required_languages: row.job_required_languages ? parseJsonArray(row.job_required_languages) : undefined,
+    job_positions_open: row.job_positions_total !== undefined && row.job_positions_total !== null
+      ? Math.max(0, Number(row.job_positions_total) - Number(row.job_positions_filled || 0))
+      : undefined,
     source_batch: String(row.source_batch || ''),
     last_remark: String(row.last_remark || ''),
     last_contacted_at: row.last_contacted_at ? String(row.last_contacted_at) : null,
@@ -899,13 +908,21 @@ const LEAD_SELECT_SQL = `
          c.name as client_name,
          p.full_name as assigned_to_name,
          ref.full_name as referred_by_name,
-         j.title as job_title
+         j.title as job_title,
+         j.description as job_description,
+         j.city as job_city,
+         j.department as job_department,
+         j.salary_range as job_salary_range,
+         j.min_education as job_min_education,
+         j.required_languages as job_required_languages,
+         j.positions_total as job_positions_total,
+         j.positions_filled as job_positions_filled
   FROM candidate_leads cl
   LEFT JOIN teams t ON t.id = cl.team_id
   LEFT JOIN client_companies c ON c.id = cl.client_id
   LEFT JOIN profiles p ON p.id = cl.assigned_to
   LEFT JOIN profiles ref ON ref.id = cl.referred_by
-  LEFT JOIN job_openings j ON j.id = cl.job_opening_id
+  LEFT JOIN job_openings j ON j.id = COALESCE(cl.job_opening_id, t.job_opening_id)
 `;
 
 // Health check
@@ -1207,6 +1224,8 @@ app.get('/api/teams', requireAuth, (req: AuthenticatedRequest, res) => {
   const baseSql = `
     SELECT t.*,
            p.full_name as lead_name,
+           p.phone as lead_phone,
+           p.email as lead_email,
            c.name as client_name,
            j.title as job_title
     FROM teams t
@@ -1229,6 +1248,8 @@ app.get('/api/teams', requireAuth, (req: AuthenticatedRequest, res) => {
       description: String(r.description || ''),
       lead_id: r.lead_id ? String(r.lead_id) : null,
       lead_name: r.lead_name ? String(r.lead_name) : undefined,
+      lead_phone: r.lead_phone ? String(r.lead_phone) : null,
+      lead_email: r.lead_email ? String(r.lead_email) : null,
       client_id: r.client_id ? String(r.client_id) : null,
       client_name: r.client_name ? String(r.client_name) : undefined,
       job_opening_id: r.job_opening_id ? String(r.job_opening_id) : null,
@@ -1675,6 +1696,29 @@ app.patch('/api/jobs/:id', requireAuth, requireRole('admin', 'team_lead'), (req:
   res.json({ ok: true });
 });
 
+app.delete('/api/jobs/:id', requireAuth, requireRole('admin', 'team_lead'), (req: AuthenticatedRequest, res) => {
+  const u = req.user!;
+  const id = String(req.params.id);
+  const existing = db.prepare('SELECT * FROM job_openings WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Job opening not found' });
+    return;
+  }
+  if (u.role === 'team_lead') {
+    const team = u.team_id
+      ? (db.prepare('SELECT client_id FROM teams WHERE id = ?').get(u.team_id) as { client_id: string | null } | undefined)
+      : undefined;
+    if (!team?.client_id || String(existing.client_id) !== String(team.client_id)) {
+      res.status(403).json({ error: 'You can only delete roles for your own client' });
+      return;
+    }
+  }
+  db.prepare('UPDATE teams SET job_opening_id = NULL WHERE job_opening_id = ?').run(id);
+  db.prepare('DELETE FROM job_openings WHERE id = ?').run(id);
+  writeAuditLog(u, 'JOB_OPENING_DELETED', 'job_opening', id, { title: existing.title });
+  res.json({ ok: true });
+});
+
 // ======================== CANDIDATE LEADS ========================
 app.get('/api/leads', requireAuth, (req: AuthenticatedRequest, res) => {
   const u = req.user!;
@@ -2030,7 +2074,7 @@ app.post('/api/leads/referral', requireAuth, (req: AuthenticatedRequest, res) =>
     u.id,
     u.team_id,
     targetClientId,
-    u.id,
+    null,
     targetJobId,
     String(remark || 'Personal referral (self-referral incentive tier)'),
     nowIso,
@@ -2118,6 +2162,14 @@ app.patch('/api/leads/:id/referral-decision', requireAuth, requireRole('admin', 
   );
 
   const referrerId = lead.referred_by ? String(lead.referred_by) : lead.assigned_to ? String(lead.assigned_to) : null;
+  if (nextStatus === 'approved' && referrerId) {
+    db.prepare(`
+      UPDATE candidate_leads
+      SET assigned_to = ?, assigned_at = ?, batch_number = 0, batch_unlocked = 0, updated_at = ?
+      WHERE id = ? AND assigned_to IS NULL
+    `).run(referrerId, nowIso, nowIso, leadId);
+    recomputeFreelancerBatches(referrerId);
+  }
   if (referrerId) {
     notifyUser(
       referrerId,
@@ -2330,8 +2382,9 @@ app.get('/api/leads/shared-pool', requireAuth, (req: AuthenticatedRequest, res) 
     'cl.assigned_to IS NULL',
     'COALESCE(cl.do_not_contact, 0) = 0',
     'COALESCE(cl.consent_given, 0) = 1',
+    '(cl.pool_hidden_for IS NULL OR cl.pool_hidden_for != ?)',
   ];
-  const params: string[] = [];
+  const params: string[] = [String(req.user?.id || '')];
   if (language && language !== 'all') {
     conditions.push('lower(cl.preferred_language) = lower(?)');
     params.push(String(language));
@@ -2761,6 +2814,32 @@ app.get('/api/leads/:id/details', requireAuth, (req: AuthenticatedRequest, res) 
     if (!visible) {
       res.status(403).json({ error: 'Access denied: candidate belongs to another team' });
       return;
+    }
+  }
+
+  // Fallback: if the lead/team has no pinned role, show the client's latest open JD
+  if (!row.job_title) {
+    const clientId = row.client_id ? String(row.client_id) : null;
+    const teamId = row.team_id ? String(row.team_id) : null;
+    const fbJob = db
+      .prepare(`
+        SELECT title, description, city, department, salary_range, min_education, required_languages,
+               positions_total, positions_filled
+        FROM job_openings
+        WHERE status = 'open' AND (client_id = ? OR id = (SELECT job_opening_id FROM teams WHERE id = ?))
+        ORDER BY created_at DESC LIMIT 1
+      `)
+      .get(clientId, teamId) as Record<string, unknown> | undefined;
+    if (fbJob) {
+      row.job_title = fbJob.title;
+      row.job_description = fbJob.description;
+      row.job_city = fbJob.city;
+      row.job_department = fbJob.department;
+      row.job_salary_range = fbJob.salary_range;
+      row.job_min_education = fbJob.min_education;
+      row.job_required_languages = fbJob.required_languages;
+      row.job_positions_total = fbJob.positions_total;
+      row.job_positions_filled = fbJob.positions_filled;
     }
   }
 
@@ -3373,12 +3452,19 @@ app.patch('/api/leads/:id/status', requireAuth, (req: AuthenticatedRequest, res)
       );
     }
 
-    // Freelancer marked Not Interested → return the lead to the shared pool for other recruiters
-    if (u.role === 'recruiter' && String(status) === 'Not Interested' && String(lead.assigned_to || '') === u.id) {
+    // Not Interested → return the lead to Slot 2 for other recruiters (hidden from whoever marked it)
+    const isNotInterestedRecycle =
+      String(status) === 'Not Interested' &&
+      (u.role !== 'recruiter' || String(lead.assigned_to || '') === u.id);
+    if (isNotInterestedRecycle) {
       const poolNote = `Moved to shared pool: marked Not Interested by ${u.full_name}${cleanRemark ? ` — ${cleanRemark}` : ''}`;
       db.prepare(`
         UPDATE candidate_leads
         SET is_shared_pool = 1,
+            slot = 'slot2_reason',
+            slot2_reason = ?,
+            consent_given = 1,
+            pool_hidden_for = ?,
             origin_team_id = COALESCE(origin_team_id, team_id),
             origin_client_id = COALESCE(origin_client_id, client_id),
             assigned_to = NULL,
@@ -3390,7 +3476,7 @@ app.patch('/api/leads/:id/status', requireAuth, (req: AuthenticatedRequest, res)
             last_remark = ?,
             updated_at = datetime('now')
         WHERE id = ?
-      `).run(poolNote, leadId);
+      `).run(cleanRemark || 'Marked Not Interested', u.id, poolNote, leadId);
       db.prepare(`
         INSERT INTO lead_status_history (id, lead_id, old_status, new_status, remark, changed_by, changed_by_name, changed_at)
         VALUES (?, ?, ?, 'Shared Pool', ?, ?, ?, ?)

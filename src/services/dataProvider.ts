@@ -367,6 +367,10 @@ export const portalApi = {
     await apiFetch(`/api/jobs/${id}`, { method: 'PATCH', body: JSON.stringify(payload) });
   },
 
+  async deleteJob(id: string): Promise<void> {
+    await apiFetch(`/api/jobs/${id}`, { method: 'DELETE' });
+  },
+
   async getLeads(filters: {
     teamId?: string;
     status?: string;

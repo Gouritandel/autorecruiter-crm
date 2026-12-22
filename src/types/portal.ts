@@ -47,6 +47,8 @@ export interface Team {
   description: string;
   lead_id: string | null;
   lead_name?: string;
+  lead_phone?: string | null;
+  lead_email?: string | null;
   client_id: string | null;
   client_name?: string;
   job_opening_id: string | null;
@@ -131,6 +133,13 @@ export interface CandidateLead {
   assigned_to_name?: string;
   job_opening_id: string | null;
   job_title?: string;
+  job_description?: string;
+  job_city?: string;
+  job_department?: string;
+  job_salary_range?: string;
+  job_min_education?: string;
+  job_required_languages?: string[];
+  job_positions_open?: number;
   source_batch: string;
   last_remark: string;
   last_contacted_at: string | null;

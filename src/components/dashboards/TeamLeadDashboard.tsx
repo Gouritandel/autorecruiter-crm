@@ -15,6 +15,7 @@ import {
   Search,
   Sparkles,
   TrendingUp,
+  Trash2,
   Upload,
   Users,
 } from 'lucide-react';
@@ -550,10 +551,10 @@ export function TeamLeadDashboard() {
       {activeTab === 'overview' && metrics && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
-            <KpiCard label="Team Leads Pool" value={metrics.totalLeads} subtitle={`${unassignedCount} awaiting distribution`} icon={Users} accent="navy" />
-            <KpiCard label="Pending Calls" value={metrics.pendingCalls} subtitle={`${expiredCarryoverCount} past 2d • ${followUps.filter((f) => !f.is_completed).length} follow-ups`} icon={PhoneCall} accent="amber" />
-            <KpiCard label="Slot 1 (Yes)" value={leads.filter((l) => l.slot === 'slot1_yes').length} subtitle="Confirmed client prospects" icon={CheckCircle2} accent="emerald" />
-            <KpiCard label="Slot 2 (Reason)" value={leads.filter((l) => l.slot === 'slot2_reason').length} subtitle="Ready for cross-client pool" icon={ArrowLeftRight} accent="violet" />
+            <KpiCard label="Team Leads Pool" value={metrics.totalLeads} subtitle={`${unassignedCount} awaiting distribution`} icon={Users} accent="navy" onClick={() => setActiveTab('pipeline')} />
+            <KpiCard label="Pending Calls" value={metrics.pendingCalls} subtitle={`${expiredCarryoverCount} past 2d • ${followUps.filter((f) => !f.is_completed).length} follow-ups`} icon={PhoneCall} accent="amber" onClick={() => setActiveTab('updates')} />
+            <KpiCard label="Slot 1 (Yes)" value={leads.filter((l) => l.slot === 'slot1_yes').length} subtitle="Confirmed client prospects" icon={CheckCircle2} accent="emerald" onClick={() => setActiveTab('pipeline')} />
+            <KpiCard label="Slot 2 (Reason)" value={leads.filter((l) => l.slot === 'slot2_reason').length} subtitle="Ready for cross-client pool" icon={ArrowLeftRight} accent="violet" onClick={() => setActiveTab('pipeline')} />
             <KpiCard
               label="Conversions"
               value={metrics.conversions}
@@ -561,6 +562,7 @@ export function TeamLeadDashboard() {
               icon={TrendingUp}
               accent="blue"
               progress={metrics.conversionRate}
+              onClick={() => setActiveTab('updates')}
             />
           </div>
 
@@ -1683,9 +1685,28 @@ export function TeamLeadDashboard() {
                         <p className="font-bold text-[#0a192f]">{j.title}</p>
                         <p className="text-[11px] text-slate-500">{j.department} • {j.city} • {j.salary_range} • {j.positions_filled}/{j.positions_total} filled</p>
                       </div>
-                      <select value={j.status} onChange={async (e) => { await portalApi.updateJob(j.id, { status: e.target.value as JobOpening['status'] }); loadAll(); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold">
-                        <option value="open">Open</option><option value="paused">Paused</option><option value="closed">Closed</option>
-                      </select>
+                      <div className="flex items-center gap-2">
+                        <select value={j.status} onChange={async (e) => { await portalApi.updateJob(j.id, { status: e.target.value as JobOpening['status'] }); loadAll(); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold">
+                          <option value="open">Open</option><option value="paused">Paused</option><option value="closed">Closed</option>
+                        </select>
+                        <button
+                          type="button"
+                          title="Delete role"
+                          onClick={async () => {
+                            if (!window.confirm(`Delete role "${j.title}"? This cannot be undone.`)) return;
+                            try {
+                              await portalApi.deleteJob(j.id);
+                              showToast(`Role "${j.title}" deleted.`);
+                              loadAll();
+                            } catch (err) {
+                              showToast((err as Error).message);
+                            }
+                          }}
+                          className="rounded-lg border border-rose-200 bg-white p-1.5 text-rose-600 transition hover:bg-rose-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                     {j.description && <p className="mt-2 line-clamp-3 rounded-lg bg-white p-2.5 text-[11px] text-slate-600 ring-1 ring-slate-100">{j.description}</p>}
                   </div>

@@ -409,6 +409,7 @@ ensureColumn('candidate_leads', 'email', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('candidate_leads', 'resume_file', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('candidate_leads', 'resume_name', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('candidate_leads', 'client_exported_at', 'TEXT NULL');
+ensureColumn('candidate_leads', 'pool_hidden_for', 'TEXT NULL');
 ensureColumn('announcements', 'audience', "TEXT NOT NULL DEFAULT 'all'");
 ensureColumn('announcements', 'created_by_role', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('announcements', 'is_active', 'INTEGER NOT NULL DEFAULT 1');

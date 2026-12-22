@@ -29,6 +29,7 @@ import {
   type LeadClassification,
   type PortalNotification,
   type RecruiterEarning,
+  type Team,
 } from '../../types/portal';
 import { DashboardShell, type NavItem } from '../layout/DashboardShell';
 import { KpiCard } from '../common/KpiCard';
@@ -108,6 +109,7 @@ export function RecruiterDashboard() {
   const [refConsent, setRefConsent] = useState(false);
   const [refResume, setRefResume] = useState<File | null>(null);
   const [refResumeRequired, setRefResumeRequired] = useState(false);
+  const [myTeam, setMyTeam] = useState<Team | null>(null);
   const [refForm, setRefForm] = useState({
     full_name: '',
     phone: '',
@@ -145,6 +147,7 @@ export function RecruiterDashboard() {
     setEarnings(er);
     setAnnouncements(ann);
     setAllAnnouncements(allAnn);
+    setMyTeam(myTeams[0] ?? null);
     setRefResumeRequired(Boolean(myTeams[0]?.resume_required));
   }, []);
 
@@ -437,6 +440,25 @@ export function RecruiterDashboard() {
     }
   };
 
+  const handleQuickFollowUp = async (lead: CandidateLead) => {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    d.setHours(10, 0, 0, 0);
+    try {
+      await portalApi.updateLeadStatus(lead.id, {
+        status: 'Follow-up',
+        remark: 'Follow-up scheduled',
+        callOutcome: 'Follow-up',
+        followUpAt: d.toISOString(),
+        followUpNote: 'Follow-up scheduled',
+      });
+      showToast(`Follow-up set for ${lead.full_name} — tomorrow 10:00 AM.`);
+      await loadAll();
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  };
+
   const handleFollowUpDone = async (lead: CandidateLead) => {
     try {
       await portalApi.updateLeadStatus(lead.id, {
@@ -556,11 +578,7 @@ export function RecruiterDashboard() {
           Update
         </button>
         <button
-          onClick={() => {
-            setDrawerAction('follow_up');
-            setDrawerFocus(null);
-            setSelectedLeadId(lead.id);
-          }}
+          onClick={() => handleQuickFollowUp(lead)}
           disabled={locked}
           className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-40"
         >
@@ -611,6 +629,18 @@ export function RecruiterDashboard() {
       {activeTab === 'batch' && workspace && (
         <div className="space-y-4">
           {celebrate && <div className="nt-celebrate" role="status">🎉 Batch completed! Great work.<button onClick={() => setCelebrate(false)} aria-label="Dismiss celebration">×</button>{Array.from({length: 20}, (_, i) => <i key={i} style={{left: `${i*5}%`, animationDelay: `${i%5*0.09}s`, background: ['#a78bfa','#34d399','#fbbf24','#60a5fa'][i%4]}}/>)}</div>}
+
+          {myTeam?.lead_name && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-blue-100 bg-blue-50/60 px-4 py-2.5 text-xs">
+              <span className="font-bold text-[#0a192f]">Team Lead: {myTeam.lead_name}</span>
+              {myTeam.lead_phone && (
+                <a href={`tel:${myTeam.lead_phone}`} className="font-semibold text-blue-700 hover:underline">{myTeam.lead_phone}</a>
+              )}
+              {myTeam.lead_email && (
+                <a href={`mailto:${myTeam.lead_email}`} className="font-semibold text-blue-700 hover:underline">{myTeam.lead_email}</a>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-5">
             {visibleBatches.map((b) => (
@@ -753,6 +783,26 @@ export function RecruiterDashboard() {
               <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">{myReferrals.length} referred</span>
             </div>
           </div>
+
+          {jobs.length > 0 && (
+            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+              <h3 className="font-display text-sm font-bold text-[#0a192f]">Open Roles &amp; Job Descriptions</h3>
+              <p className="mt-1 text-xs text-slate-500">Roles posted by your Team Lead — refer candidates who match these JDs.</p>
+              <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
+                {jobs.map((j) => (
+                  <details key={j.id} className="rounded-xl border border-slate-200 bg-slate-50/50 p-3">
+                    <summary className="cursor-pointer text-xs font-bold text-[#0a192f]">
+                      {j.title}{j.client_name ? ` • ${j.client_name}` : ''}
+                      <span className="ml-2 font-normal text-slate-400">{j.city}{j.department ? ` • ${j.department}` : ''}</span>
+                    </summary>
+                    <div className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg bg-white p-3 text-[11px] leading-relaxed text-slate-600 ring-1 ring-slate-100">
+                      {j.description || 'No JD posted yet.'}
+                    </div>
+                  </details>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">
             {myReferrals.map((lead) => (
@@ -1022,6 +1072,18 @@ export function RecruiterDashboard() {
           <form onSubmit={handleSubmitReferral} onClick={(e) => e.stopPropagation()} className="max-h-[90vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
             <div><h3 className="font-display text-base font-bold text-[#0a192f]">Add Personal Referral</h3><p className="text-xs text-slate-500">Referral incentive: ₹{incentiveAmounts?.selfReferral ?? 1000} after retention.</p></div>
             {refError && <div className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-700">{refError}</div>}
+            {(() => {
+              const jdJob = jobs.find((j) => j.id === refForm.job_opening_id) || jobs[0];
+              if (!jdJob) return null;
+              return (
+                <div className="rounded-xl border border-blue-100 bg-blue-50/50 p-3">
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-blue-700">Job Description — {jdJob.title}{jdJob.client_name ? ` • ${jdJob.client_name}` : ''}</p>
+                  <div className="mt-1.5 max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg bg-white p-2.5 text-[11px] leading-relaxed text-slate-600 ring-1 ring-slate-100">
+                    {jdJob.description || 'No JD posted yet — refer against the role title above.'}
+                  </div>
+                </div>
+              );
+            })()}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Candidate Name</label><input required value={refForm.full_name} onChange={(e) => setRefForm({ ...refForm, full_name: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>
               <div><label className="mb-1 block text-xs font-semibold text-slate-700">Phone</label><input required value={refForm.phone} onChange={(e) => setRefForm({ ...refForm, phone: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" /></div>

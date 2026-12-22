@@ -114,6 +114,7 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
 
   useEffect(() => {
     if (leadId) {
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
       scrollRef.current?.scrollTo({ top: 0 });
       requestAnimationFrame(() => scrollRef.current?.scrollTo({ top: 0 }));
     }
@@ -131,11 +132,22 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
     (el as HTMLInputElement | null)?.focus({ preventScroll: true });
   }, [leadId, focusSection, loading, details]);
 
-  if (!leadId) return null;
-
   const isRecruiter = userRole === 'recruiter';
   const isTeamLead = userRole === 'team_lead';
   const isAdmin = userRole === 'admin';
+
+  // Default recruiter follow-ups to tomorrow at 10:00 when none is set
+  useEffect(() => {
+    if (!leadId || !isRecruiter || recruiterAction !== 'follow_up' || followUpAt) return;
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    d.setHours(10, 0, 0, 0);
+    setFollowUpAt(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T10:00`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leadId, recruiterAction]);
+
+  if (!leadId) return null;
+
   const matchedJobs = details
     ? jobs.filter(
         (j) =>
@@ -277,7 +289,7 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
 
               {/* Candidate Card */}
               <div
-                className={`order-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 ${isRecruiter ? 'no-bulk-copy' : ''}`}
+                className={`order-2 rounded-xl border border-slate-200 bg-slate-50/70 p-4 ${isRecruiter ? 'no-bulk-copy' : ''}`}
                 onCopy={isRecruiter ? (e) => e.preventDefault() : undefined}
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -381,6 +393,38 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
                     <span className="font-semibold text-[#0a192f]">{details.lead.preferred_language}</span>
                   </div>
                 </div>
+                {isRecruiter && (details.lead.client_name || details.lead.job_title || details.lead.job_description) && (
+                  <details className="mt-3 rounded-lg border border-blue-100 bg-blue-50/50 p-3">
+                    <summary className="cursor-pointer text-[11px] font-bold uppercase tracking-wide text-blue-700">
+                      Job Description{details.lead.job_title ? ` — ${details.lead.job_title}` : ''}{details.lead.client_name ? ` • ${details.lead.client_name}` : ''}
+                    </summary>
+                    <div className="mt-2">
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] font-semibold text-slate-600">
+                        {details.lead.job_department && <span>{details.lead.job_department}</span>}
+                        {details.lead.job_city && <span>• {details.lead.job_city}</span>}
+                        {details.lead.job_salary_range && <span>• {details.lead.job_salary_range}</span>}
+                      </div>
+                      {(details.lead.job_min_education || details.lead.job_required_languages?.length || details.lead.job_positions_open !== undefined) && (
+                        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+                          {details.lead.job_min_education && <span>Education: {details.lead.job_min_education}</span>}
+                          {details.lead.job_required_languages && details.lead.job_required_languages.length > 0 && (
+                            <span>Languages: {details.lead.job_required_languages.join(', ')}</span>
+                          )}
+                          {details.lead.job_positions_open !== undefined && <span>Openings: {details.lead.job_positions_open}</span>}
+                        </div>
+                      )}
+                      {details.lead.job_description ? (
+                        <div className="mt-1.5 max-h-56 overflow-y-auto whitespace-pre-wrap rounded-md bg-white p-2.5 text-[11px] leading-relaxed text-slate-600 ring-1 ring-slate-100">
+                          {details.lead.job_description}
+                        </div>
+                      ) : (
+                        <p className="mt-1.5 rounded-md bg-white p-2.5 text-[11px] text-slate-400 ring-1 ring-slate-100">
+                          No JD posted for this role yet — confirm details with your Team Lead before explaining to the candidate.
+                        </p>
+                      )}
+                    </div>
+                  </details>
+                )}
                 {!isRecruiter && details.lead.resume_file && (
                   <button
                     type="button"
@@ -541,11 +585,11 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
                   )}
                 </div>
               ) : isRecruiter && !details.lead.assigned_to && Number(details.lead.is_shared_pool) === 1 ? (
-                <div className="order-2 rounded-xl border border-violet-200 bg-violet-50 p-4 text-xs text-violet-800">
+                <div className="order-3 rounded-xl border border-violet-200 bg-violet-50 p-4 text-xs text-violet-800">
                   This lead is still in Slot 2. Claim it exclusively from the Slot 2 tab before updating status or scheduling follow-ups.
                 </div>
               ) : (
-              <form onSubmit={handleSaveUpdate} className="order-2 space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+              <form onSubmit={handleSaveUpdate} className="order-3 space-y-3 rounded-xl border border-slate-200 bg-white p-4">
                 <h5 className="flex items-center gap-1.5 text-xs font-bold tracking-wide text-[#0a192f] uppercase">
                   <MessageSquarePlus className="h-3.5 w-3.5 text-blue-600" />
                   {isRecruiter ? 'Update Status & Follow-up' : 'Classify Slot, Log Call & Update Status'}
@@ -695,15 +739,36 @@ export function LeadDetailDrawer({ leadId, userRole, jobs, onClose, onUpdated, r
                       </div>
                     )}
                     {recruiterAction === 'follow_up' && (
-                      <div className="mt-3">
-                        <label className="mb-1 block text-xs font-semibold text-slate-700">Follow-up Date & Time *</label>
-                        <input
-                          id="lead-follow-up-at"
-                          type="datetime-local"
-                          value={followUpAt}
-                          onChange={(e) => setFollowUpAt(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none"
-                        />
+                      <div id="lead-follow-up-at" className="mt-3">
+                        <label className="mb-1 block text-xs font-semibold text-slate-700">Follow-up *</label>
+                        <div className="flex flex-wrap gap-2">
+                          {[1, 2, 3].map((days) => {
+                            const d = new Date();
+                            d.setDate(d.getDate() + days);
+                            d.setHours(10, 0, 0, 0);
+                            const val = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T10:00`;
+                            const label = days === 1 ? 'Tomorrow' : `In ${days} days`;
+                            return (
+                              <button
+                                key={days}
+                                type="button"
+                                onClick={() => setFollowUpAt(val)}
+                                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                                  followUpAt === val
+                                    ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
+                                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {followUpAt && (
+                          <p className="mt-1.5 text-[11px] font-medium text-emerald-700">
+                            Scheduled: {new Date(followUpAt).toLocaleString()}
+                          </p>
+                        )}
                       </div>
                     )}
                     {recruiterAction === 'not_reachable' && (

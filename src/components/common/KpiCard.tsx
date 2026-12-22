@@ -7,6 +7,7 @@ interface KpiCardProps {
   icon: LucideIcon;
   accent?: 'navy' | 'blue' | 'emerald' | 'amber' | 'violet' | 'cyan';
   progress?: number;
+  onClick?: () => void;
 }
 
 const ACCENT_MAP = {
@@ -36,9 +37,12 @@ const VALUE_TINT: Record<string, string> = {
   cyan: 'text-cyan-700',
 };
 
-export function KpiCard({ label, value, subtitle, icon: Icon, accent = 'navy', progress }: KpiCardProps) {
+export function KpiCard({ label, value, subtitle, icon: Icon, accent = 'navy', progress, onClick }: KpiCardProps) {
   return (
-    <div className="group rounded-xl border border-slate-200/80 bg-white p-4 shadow-xs transition-all duration-300 hover:-translate-y-1 hover:border-blue-200 hover:shadow-xl hover:shadow-indigo-950/5">
+    <div
+      onClick={onClick}
+      className={`group rounded-xl border border-slate-200/80 bg-white p-4 shadow-xs transition-all duration-300 hover:-translate-y-1 hover:border-blue-200 hover:shadow-xl hover:shadow-indigo-950/5 ${onClick ? 'cursor-pointer' : ''}`}
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">{label}</p>
