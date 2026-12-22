@@ -458,6 +458,8 @@ export interface LeadBatchSummary {
 export interface FreelancerWorkspace {
   leads: CandidateLead[];
   referralLeads?: CandidateLead[];
+  pendingReferralLeads?: CandidateLead[];
+  referralsLocked?: boolean;
   poolLeads: CandidateLead[];
   slots: { used: number; capacity: number; hidden: number };
   dailyUsed: number;

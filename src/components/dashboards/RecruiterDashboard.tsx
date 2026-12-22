@@ -358,13 +358,15 @@ export function RecruiterDashboard() {
   const poolRegions = useMemo(() => Array.from(new Set(sharedPool.map((l) => l.region).filter(Boolean))).sort(), [sharedPool]);
   const myReferrals = useMemo(
     () => (referralLeads.length > 0 ? referralLeads : leads.filter((l) => l.lead_kind === 'self_referral' || l.slot === 'slot3_referral' || (l.referred_by && l.referred_by === user?.id))),
-    [referralLeads, leads]
+    [referralLeads, leads, user?.id]
   );
+  const pendingReferrals = useMemo(() => workspace?.pendingReferralLeads || [], [workspace]);
+  const referralsLocked = Boolean(workspace?.referralsLocked);
 
   const navItems: NavItem[] = [
     { id: 'batch', label: 'My Work', icon: LayoutDashboard, badge: activeBatch ? `${activeBatch.processed}/${activeBatch.total}` : undefined },
     { id: 'pool', label: 'Slot 2', icon: Users, badge: sharedPool.length },
-    { id: 'referrals', label: 'Referrals', icon: Users, badge: myReferrals.length },
+    { id: 'referrals', label: 'Referrals', icon: Users, badge: myReferrals.length + pendingReferrals.length },
     { id: 'wallet', label: 'Wallet & Incentives', icon: Wallet, badge: earnings.items.length },
     { id: 'followups', label: 'Follow-up Calendar', icon: CalendarClock, badge: pendingFollowUps.length },
     { id: 'announcements', label: 'Announcements', icon: Megaphone, badge: announcements.length || undefined },
@@ -784,7 +786,7 @@ export function RecruiterDashboard() {
                 <h3 className="font-display text-base font-bold text-[#0a192f]">My Referrals</h3>
                 <p className="mt-1 text-xs text-slate-500">Candidates you referred. Conversion pays ₹{incentiveAmounts?.selfReferral ?? 1000} after the {workspace?.retentionDays ?? 60}-day clause.</p>
               </div>
-              <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">{myReferrals.length} referred</span>
+              <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">{myReferrals.length + pendingReferrals.length} referred</span>
             </div>
           </div>
 
@@ -808,7 +810,27 @@ export function RecruiterDashboard() {
             </div>
           )}
 
+          {referralsLocked && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-medium text-blue-800">
+              Complete your current batches (Batch 1, Batch 2…) to unlock approved referrals. Pending referrals below are still awaiting Team Lead approval.
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">
+            {pendingReferrals.map((lead) => (
+              <div key={lead.id} className="rounded-xl border border-amber-200 bg-amber-50/40 p-4 shadow-xs opacity-90">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="font-display text-sm font-bold text-[#0a192f]">{lead.full_name}</p>
+                    <p className="mt-0.5 text-xs text-slate-500">{lead.city} • {lead.education || '—'}</p>
+                  </div>
+                  <span className="rounded-full bg-amber-100 px-2.5 py-1 text-[10px] font-bold text-amber-800 ring-1 ring-amber-300">Pending TL Approval</span>
+                </div>
+                <p className="mt-3 rounded-lg border border-amber-200 bg-white px-3 py-2 text-[11px] font-medium text-amber-800">
+                  Once approved by your Team Lead, this referral will be released and you can start updating it.
+                </p>
+              </div>
+            ))}
             {myReferrals.map((lead) => (
               <div key={lead.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
                 <div className="flex flex-wrap items-start justify-between gap-3">

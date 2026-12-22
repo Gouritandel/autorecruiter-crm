@@ -2360,6 +2360,9 @@ app.get('/api/freelancer/workspace', requireAuth, requireRole('recruiter'), (req
   const poolLeads = db
     .prepare(`${LEAD_SELECT_SQL} WHERE cl.assigned_to = ? AND cl.lead_kind = 'shared_pool' ORDER BY cl.pool_claimed_at DESC`)
     .all(u.id) as Array<Record<string, unknown>>;
+  const pendingReferralRows = db
+    .prepare(`${LEAD_SELECT_SQL} WHERE cl.referred_by = ? AND cl.assigned_to IS NULL AND COALESCE(cl.referral_status, 'pending') = 'pending' ORDER BY cl.created_at DESC`)
+    .all(u.id) as Array<Record<string, unknown>>;
   const pendingRequest = db
     .prepare("SELECT * FROM lead_requests WHERE freelancer_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1")
     .get(u.id) as Record<string, unknown> | undefined;
@@ -2373,9 +2376,14 @@ app.get('/api/freelancer/workspace', requireAuth, requireRole('recruiter'), (req
     if (isLeadProcessed(row)) item.processed++;
   }
 
+  // Referrals are released only after all assigned batch leads are processed
+  const referralsUnlocked = leads.length === 0 || leads.every(isLeadProcessed);
+
   res.json({
     leads: visibleLeads.map((r) => maskLeadContact(enrichLeadRow(r))),
-    referralLeads: referralLeads.map((r) => maskLeadContact(enrichLeadRow(r))),
+    referralLeads: (referralsUnlocked ? referralLeads : []).map((r) => maskLeadContact(enrichLeadRow(r))),
+    referralsLocked: !referralsUnlocked,
+    pendingReferralLeads: pendingReferralRows.map((r) => maskLeadContact(enrichLeadRow(r))),
     poolLeads: poolLeads.map((r) => maskLeadContact(enrichLeadRow(r))),
     slots: { used: visibleLeads.length, capacity: slotCapacity, hidden: leads.length - visibleLeads.length },
     dailyUsed: dailyAssignedCount(u.id),
