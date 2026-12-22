@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   LayoutDashboard,
+  Lock,
   Plus,
   Search,
   ShieldAlert,
@@ -818,16 +819,23 @@ export function RecruiterDashboard() {
 
           <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">
             {pendingReferrals.map((lead) => (
-              <div key={lead.id} className="rounded-xl border border-amber-200 bg-amber-50/40 p-4 shadow-xs opacity-90">
+              <div key={lead.id} className="rounded-xl border border-slate-200 bg-slate-50 p-4 shadow-xs">
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <p className="font-display text-sm font-bold text-[#0a192f]">Referral Submitted</p>
-                    <p className="mt-0.5 text-xs text-slate-500">{lead.created_at ? `Submitted ${formatRelativeTime(lead.created_at)}` : 'Awaiting review'}</p>
+                  <div className="opacity-60">
+                    <p className="font-display text-sm font-bold text-slate-500">{lead.full_name}</p>
+                    <p className="mt-0.5 text-xs text-slate-400">{lead.city} • {lead.education || '—'}</p>
+                    <div className="mt-2 flex flex-wrap gap-1.5 text-[10px] font-semibold">
+                      <span className="rounded-full bg-slate-200 px-2 py-0.5 text-slate-500">{lead.preferred_language}</span>
+                      <span className={`rounded-full px-2 py-0.5 ring-1 ${classificationBadgeClass(lead.classification)}`}>{CLASSIFICATION_LABELS[lead.classification]}</span>
+                    </div>
                   </div>
-                  <span className="rounded-full bg-amber-100 px-2.5 py-1 text-[10px] font-bold text-amber-800 ring-1 ring-amber-300">Pending TL Approval</span>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-slate-200 px-2.5 py-1 text-[10px] font-bold text-slate-600 ring-1 ring-slate-300">
+                    <Lock className="h-3 w-3" /> Pending TL Approval
+                  </span>
                 </div>
-                <p className="mt-3 rounded-lg border border-amber-200 bg-white px-3 py-2 text-[11px] font-medium text-amber-800">
-                  Candidate details are hidden until your Team Lead approves this referral. After approval, the candidate will be released here and you can start updating it.
+                <p className="mt-3 flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] font-medium text-slate-500">
+                  <Lock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  Locked until your Team Lead approves — after approval you can update this candidate{lead.created_at ? ` (submitted ${formatRelativeTime(lead.created_at)})` : ''}.
                 </p>
               </div>
             ))}
