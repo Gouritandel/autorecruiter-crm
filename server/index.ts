@@ -2383,7 +2383,10 @@ app.get('/api/freelancer/workspace', requireAuth, requireRole('recruiter'), (req
     leads: visibleLeads.map((r) => maskLeadContact(enrichLeadRow(r))),
     referralLeads: (referralsUnlocked ? referralLeads : []).map((r) => maskLeadContact(enrichLeadRow(r))),
     referralsLocked: !referralsUnlocked,
-    pendingReferralLeads: pendingReferralRows.map((r) => maskLeadContact(enrichLeadRow(r))),
+    pendingReferralLeads: pendingReferralRows.map((r) => {
+      const masked = maskLeadContact(enrichLeadRow(r));
+      return { ...masked, full_name: 'Referral Submitted', city: '', education: '', phone: '', email: '' };
+    }),
     poolLeads: poolLeads.map((r) => maskLeadContact(enrichLeadRow(r))),
     slots: { used: visibleLeads.length, capacity: slotCapacity, hidden: leads.length - visibleLeads.length },
     dailyUsed: dailyAssignedCount(u.id),

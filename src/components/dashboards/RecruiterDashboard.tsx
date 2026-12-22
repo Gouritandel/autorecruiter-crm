@@ -821,13 +821,13 @@ export function RecruiterDashboard() {
               <div key={lead.id} className="rounded-xl border border-amber-200 bg-amber-50/40 p-4 shadow-xs opacity-90">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <p className="font-display text-sm font-bold text-[#0a192f]">{lead.full_name}</p>
-                    <p className="mt-0.5 text-xs text-slate-500">{lead.city} • {lead.education || '—'}</p>
+                    <p className="font-display text-sm font-bold text-[#0a192f]">Referral Submitted</p>
+                    <p className="mt-0.5 text-xs text-slate-500">{lead.created_at ? `Submitted ${formatRelativeTime(lead.created_at)}` : 'Awaiting review'}</p>
                   </div>
                   <span className="rounded-full bg-amber-100 px-2.5 py-1 text-[10px] font-bold text-amber-800 ring-1 ring-amber-300">Pending TL Approval</span>
                 </div>
                 <p className="mt-3 rounded-lg border border-amber-200 bg-white px-3 py-2 text-[11px] font-medium text-amber-800">
-                  Once approved by your Team Lead, this referral will be released and you can start updating it.
+                  Candidate details are hidden until your Team Lead approves this referral. After approval, the candidate will be released here and you can start updating it.
                 </p>
               </div>
             ))}
