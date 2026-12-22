@@ -93,6 +93,7 @@ export function RecruiterDashboard() {
   const [drawerFocus, setDrawerFocus] = useState<'followup' | null>(null);
   const [drawerAction, setDrawerAction] = useState<'follow_up' | ''>('');
   const [viewBatch, setViewBatch] = useState<number | null>(null);
+  const [viewReferrals, setViewReferrals] = useState(false);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [classificationFilter, setClassificationFilter] = useState('all');
@@ -653,7 +654,7 @@ export function RecruiterDashboard() {
             {visibleBatches.map((b) => (
               <button
                 key={b.batch_number}
-                onClick={() => setViewBatch(b.batch_number)}
+                onClick={() => { setViewBatch(b.batch_number); setViewReferrals(false); }}
                 className={`rounded-xl border p-4 text-left shadow-xs transition ${
                   displayBatchNumber === b.batch_number ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-200' : 'border-slate-200 bg-white hover:border-slate-300'
                 }`}
@@ -669,7 +670,23 @@ export function RecruiterDashboard() {
                 </div>
               </button>
             ))}
-            {visibleBatches.length === 0 && (
+            {(myReferrals.length > 0 || pendingReferrals.length > 0 || referralsLocked) && (
+              <button
+                onClick={() => setViewReferrals(true)}
+                className={`rounded-xl border p-4 text-left shadow-xs transition ${
+                  viewReferrals ? 'border-violet-600 bg-violet-50/70 ring-1 ring-violet-200' : 'border-slate-200 bg-white hover:border-slate-300'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <p className="font-display text-sm font-bold text-[#0a192f]">Referral</p>
+                  {referralsLocked && <Lock className="h-3.5 w-3.5 text-slate-400" />}
+                </div>
+                <p className="mt-1 text-xs text-slate-500">
+                  {myReferrals.length} to contact{pendingReferrals.length > 0 ? ` • ${pendingReferrals.length} pending` : ''}
+                </p>
+              </button>
+            )}
+            {visibleBatches.length === 0 && !viewReferrals && (
               <div className="rounded-xl border border-dashed border-slate-300 bg-white p-4 text-xs text-slate-500 md:col-span-2 xl:col-span-5">
                 {batches.length > 0 ? 'Finish the current batch to reveal the next one.' : 'No assigned batches yet. Ask your Team Lead to assign leads.'}
               </div>
@@ -705,6 +722,46 @@ export function RecruiterDashboard() {
             </div>
           </div>
 
+          {viewReferrals ? (
+            <div className="space-y-4">
+              {referralsLocked && (
+                <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs font-medium text-slate-500">
+                  <Lock className="h-4 w-4 shrink-0" /> Approved referrals unlock after you finish your current batches.
+                </div>
+              )}
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                {myReferrals
+                  .filter((l) => {
+                    if (!search) return true;
+                    const q = search.toLowerCase();
+                    return l.full_name.toLowerCase().includes(q) || l.city.toLowerCase().includes(q) || l.phone.includes(q);
+                  })
+                  .map((lead) => renderLeadCard(lead))}
+                {pendingReferrals.map((lead) => (
+                  <div key={lead.id} className="rounded-xl border border-slate-200 bg-slate-50 p-4 shadow-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="opacity-60">
+                        <p className="font-display text-sm font-bold text-slate-500">{lead.full_name}</p>
+                        <p className="mt-0.5 text-xs text-slate-400">{lead.city} • {lead.education || '—'}</p>
+                      </div>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-slate-200 px-2.5 py-1 text-[10px] font-bold text-slate-600 ring-1 ring-slate-300">
+                        <Lock className="h-3 w-3" /> Pending TL Approval
+                      </span>
+                    </div>
+                    <p className="mt-3 flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] font-medium text-slate-500">
+                      <Lock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      Locked until your Team Lead approves — after approval you can update this candidate.
+                    </p>
+                  </div>
+                ))}
+                {myReferrals.length === 0 && pendingReferrals.length === 0 && (
+                  <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500 xl:col-span-3">
+                    {referralsLocked ? 'Finish your batches to unlock approved referrals.' : 'No referrals yet. Use "Add Personal Referral" to submit a candidate.'}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
             {filteredLeads.map((lead) => renderLeadCard(lead))}
             {filteredLeads.length === 0 && (
@@ -713,6 +770,7 @@ export function RecruiterDashboard() {
               </div>
             )}
           </div>
+          )}
 
           {claimedPoolLeads.length > 0 && (
             <div>
