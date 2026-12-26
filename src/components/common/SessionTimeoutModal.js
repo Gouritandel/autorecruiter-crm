@@ -1,0 +1,9 @@
+import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
+import { Clock, LogOut } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
+export function SessionTimeoutModal() {
+    const { timeoutWarningSeconds, extendSession, logout } = useAuth();
+    if (timeoutWarningSeconds === null)
+        return null;
+    return (_jsx("div", { className: "fixed inset-0 z-50 flex items-start justify-center bg-[#17283d]/70 p-4 backdrop-blur-xs", children: _jsxs("div", { className: "w-full max-w-sm rounded-2xl border border-amber-200 bg-white p-6 shadow-2xl", children: [_jsxs("div", { className: "flex items-center gap-3", children: [_jsx("div", { className: "flex h-11 w-11 items-center justify-center rounded-full bg-amber-100 text-amber-700", children: _jsx(Clock, { className: "h-5 w-5" }) }), _jsxs("div", { children: [_jsx("h3", { className: "font-display text-base font-bold text-[#26374b]", children: "Session Timeout Warning" }), _jsx("p", { className: "text-xs text-slate-500", children: "Automatic security lock due to inactivity" })] })] }), _jsxs("p", { className: "mt-4 text-sm text-slate-600", children: ["For candidate data protection, your session will automatically expire in", ' ', _jsxs("span", { className: "font-bold text-amber-700", children: [timeoutWarningSeconds, "s"] }), "."] }), _jsxs("div", { className: "mt-5 flex justify-end gap-2", children: [_jsxs("button", { onClick: () => logout('Signed out before session timeout.'), className: "inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50", children: [_jsx(LogOut, { className: "h-3.5 w-3.5" }), "Sign Out"] }), _jsx("button", { onClick: extendSession, className: "rounded-lg bg-[#26374b] px-4 py-2 text-xs font-semibold text-white hover:bg-[#3d5d85]", children: "Stay Signed In" })] })] }) }));
+}

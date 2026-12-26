@@ -1,40 +1,42 @@
 {
-  "name": "reqra",
+  "name": "autorecruiter",
   "version": "1.0.0",
   "description": "",
   "main": "index.js",
   "scripts": {
-    "dev": "concurrently -k -n API,WEB -c blue,cyan \"tsx watch server/index.ts\" \"vite\"",
-    "server": "tsx server/index.ts",
+    "dev": "concurrently -k -n API,WEB -c blue,cyan \"node --watch server/index.js\" \"vite\"",
+    "server": "node server/index.js",
     "client": "vite",
-    "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "build": "vite build",
+    "test": "node --test",
+    "db:setup": "node scripts/setup-mysql.js",
+    "db:setup:test": "node scripts/provision-isolated-db.js",
+    "db:import-sqlite": "node scripts/migrate-sqlite-to-mysql.js",
+    "preview": "vite preview",
+    "deploy:pages": "npm run build && npx wrangler pages deploy dist --project-name=reqra"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "module",
   "dependencies": {
-    "@supabase/supabase-js": "^2.120.1",
+    "@e965/xlsx": "^0.20.3",
     "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
     "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
     "lucide-react": "^1.93.0",
+    "mysql2": "^3.14.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "recharts": "^3.11.3",
-    "xlsx": "^0.18.5"
+    "recharts": "^3.11.3"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
-    "@types/cors": "^2.8.19",
-    "@types/express": "^5.0.6",
-    "@types/react": "^19.3.4",
-    "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "concurrently": "^10.1.0",
     "tailwindcss": "^4.3.5",
-    "tsx": "^4.23.16",
-    "typescript": "^7.0.2",
     "vite": "^8.4.4"
   }
 }

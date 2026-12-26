@@ -1,4 +1,4 @@
--- Reqra — Recruitment Management Portal
+-- Autorecruiter — Recruitment Management Portal
 -- Migration 001: Core Relational Schema (PostgreSQL / Supabase)
 
 create extension if not exists "pgcrypto";
