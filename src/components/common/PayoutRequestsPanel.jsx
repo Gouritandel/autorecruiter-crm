@@ -94,6 +94,7 @@ export function PayoutRequestsPanel() {
                             required
                             value={amount}
                             onChange={(event) => setAmount(event.target.value)}
+                            disabled={busy || availableAmount <= 0}
                             className="mt-1 block w-48 rounded-lg border border-slate-300 px-3 py-2 text-xs"
                             placeholder="Enter amount"
                         />
@@ -106,6 +107,11 @@ export function PayoutRequestsPanel() {
                         {busy ? 'Submitting…' : 'Request Withdrawal'}
                     </button>
                 </form>
+            )}
+            {canRequest && availableAmount <= 0 && (
+                <p className="mt-2 text-xs text-amber-700">
+                    You can enter an amount once your eligible balance is above ₹0. Conversion incentives become withdrawable after the candidate joins and completes the vesting period.
+                </p>
             )}
 
             {error && <p role="alert" className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">{error}</p>}

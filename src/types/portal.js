@@ -13,13 +13,11 @@ export const LEAD_STATUSES = [
     'Rejected',
 ];
 export const SLOT_LABELS = {
-    unclassified: 'Pending Classification',
     slot1_yes: 'Slot 1 • Confirmed Yes (₹500)',
     slot2_reason: 'Slot 2 • Reason Noted (Circulate)',
     slot3_referral: 'Slot 3 • Recruiter Referral (₹1,000)',
 };
 export const CLASSIFICATION_LABELS = {
-    unclassified: 'Unclassified',
     interested: 'Interested',
     pending: 'Pending',
     rejected: 'Rejected',
