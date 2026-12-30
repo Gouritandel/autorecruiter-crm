@@ -20,8 +20,8 @@ test('MySQL backend integration uses only the isolated test database', { skip: !
     const foreignKeys = await db.prepare(
       'SELECT COUNT(*) AS count FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ?'
     ).get('autorecruiter_test');
-    assert.equal(Number(tables.count), 27);
-    assert.equal(Number(foreignKeys.count), 61);
+    assert.equal(Number(tables.count), 30);
+    assert.equal(Number(foreignKeys.count), 64);
   });
 
   await t.test('assigns more than one Team Lead to a team', async () => {

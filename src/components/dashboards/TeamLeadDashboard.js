@@ -254,7 +254,7 @@ export function TeamLeadDashboard() {
         { id: 'announcements', label: 'Updates', icon: Megaphone, badge: announcements.filter((a) => a.is_active).length },
         { id: 'jobs', label: 'Jobs', icon: Briefcase, badge: jobs.filter((j) => j.status === 'open').length },
         { id: 'referrals', label: 'Referrals', icon: Gift, badge: referralLeads.length },
-        { id: 'payouts', label: 'Payouts', icon: Wallet },
+        { id: 'payouts', label: 'Incentives & Payouts', icon: Wallet },
     ];
     const handleExportWorkLeads = async () => {
         if (filteredLeads.length === 0)

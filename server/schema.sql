@@ -77,6 +77,17 @@ CREATE TABLE IF NOT EXISTS `profiles` (
   `notice_period_days` bigint NOT NULL DEFAULT '30',
   `notice_start_date` date NOT NULL DEFAULT (curdate()),
   `is_active` bigint NOT NULL DEFAULT '1',
+  `payout_method` varchar(16) COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
+  `pan_name` longtext COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
+  `pan_number` varchar(10) COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
+  `bank_name` longtext COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
+  `bank_account_name` longtext COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
+  `bank_account_number` longtext COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
+  `bank_ifsc` varchar(32) COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
+  `bank_branch` longtext COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
+  `upi_id` varchar(191) COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
+  `razorpay_fund_account_id` varchar(191) COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `payout_verified` tinyint(1) NOT NULL DEFAULT '0',
   `last_active_at` datetime(3) DEFAULT NULL,
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -509,11 +520,30 @@ CREATE TABLE IF NOT EXISTS `payout_requests` (
   `id` varchar(191) COLLATE utf8mb4_0900_bin NOT NULL,
   `recruiter_id` varchar(191) COLLATE utf8mb4_0900_bin NOT NULL,
   `amount` bigint NOT NULL,
+  `gross_amount_paise` bigint NOT NULL DEFAULT '0',
+  `tds_amount_paise` bigint NOT NULL DEFAULT '0',
+  `platform_fee_paise` bigint NOT NULL DEFAULT '0',
+  `platform_fee_percent` decimal(7,4) NOT NULL DEFAULT '0.0200',
+  `net_amount_paise` bigint NOT NULL DEFAULT '0',
+  `requester_name` longtext COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
+  `requester_pan_name` longtext COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
+  `requester_pan_number` varchar(10) COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
+  `requester_bank_name` longtext COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
+  `requester_bank_account_name` longtext COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
+  `requester_bank_account_number` longtext COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
+  `requester_bank_ifsc` varchar(32) COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
+  `requester_bank_branch` longtext COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
+  `requester_upi_id` varchar(191) COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
   `status` longtext COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4'pending'),
   `requested_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `reviewed_by` varchar(191) COLLATE utf8mb4_0900_bin DEFAULT NULL,
   `reviewed_at` datetime(3) DEFAULT NULL,
   `paid_at` datetime(3) DEFAULT NULL,
+  `payout_id` varchar(191) COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `transaction_reference` varchar(191) COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `utr` varchar(191) COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `idempotency_key` varchar(191) COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `failure_reason` longtext COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
   `notes` longtext COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4''),
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -523,7 +553,7 @@ CREATE TABLE IF NOT EXISTS `payout_requests` (
   CONSTRAINT `fk_payout_request_recruiter` FOREIGN KEY (`recruiter_id`) REFERENCES `profiles` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_payout_request_reviewer` FOREIGN KEY (`reviewed_by`) REFERENCES `profiles` (`id`) ON DELETE SET NULL,
   CONSTRAINT `chk_payout_request_amount` CHECK ((`amount` > 0)),
-  CONSTRAINT `chk_payout_request_status` CHECK ((`status` in (_utf8mb4'pending',_utf8mb4'approved',_utf8mb4'rejected',_utf8mb4'paid')))
+  CONSTRAINT `chk_payout_request_status` CHECK ((`status` in (_utf8mb4'pending',_utf8mb4'approved',_utf8mb4'processing',_utf8mb4'paid',_utf8mb4'rejected',_utf8mb4'failed',_utf8mb4'reversed')))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 CREATE TABLE IF NOT EXISTS `payout_request_items` (
@@ -539,6 +569,52 @@ CREATE TABLE IF NOT EXISTS `payout_request_items` (
   CONSTRAINT `fk_payout_item_request` FOREIGN KEY (`payout_request_id`) REFERENCES `payout_requests` (`id`) ON DELETE CASCADE,
   CONSTRAINT `chk_payout_item_type` CHECK ((`source_type` in (_utf8mb4'conversion',_utf8mb4'login_bonus',_utf8mb4'legacy_login'))),
   CONSTRAINT `chk_payout_item_amount` CHECK ((`amount` > 0))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE IF NOT EXISTS `financial_ledger` (
+  `id` varchar(191) COLLATE utf8mb4_0900_bin NOT NULL,
+  `recruiter_id` varchar(191) COLLATE utf8mb4_0900_bin NOT NULL,
+  `payout_request_id` varchar(191) COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `entry_type` varchar(32) COLLATE utf8mb4_0900_bin NOT NULL,
+  `amount_paise` bigint NOT NULL,
+  `balance_paise_after` bigint NOT NULL,
+  `immutable_hash` varchar(64) COLLATE utf8mb4_0900_bin NOT NULL,
+  `details` longtext COLLATE utf8mb4_0900_bin NOT NULL DEFAULT (_utf8mb4'{}'),
+  `actor_id` varchar(191) COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_financial_ledger_hash` (`immutable_hash`),
+  KEY `idx_financial_recruiter` (`recruiter_id`,`created_at`),
+  KEY `idx_financial_request` (`payout_request_id`),
+  CONSTRAINT `fk_financial_recruiter` FOREIGN KEY (`recruiter_id`) REFERENCES `profiles` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_financial_request` FOREIGN KEY (`payout_request_id`) REFERENCES `payout_requests` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `chk_financial_entry` CHECK ((`entry_type` in (_utf8mb4'incentive_release',_utf8mb4'withdrawal_reserved',_utf8mb4'withdrawal_released',_utf8mb4'tds_deducted',_utf8mb4'platform_fee',_utf8mb4'payout_paid',_utf8mb4'payout_failed',_utf8mb4'payout_reversed')))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE IF NOT EXISTS `payout_documents` (
+  `id` varchar(191) COLLATE utf8mb4_0900_bin NOT NULL,
+  `payout_request_id` varchar(191) COLLATE utf8mb4_0900_bin NOT NULL,
+  `document_type` varchar(32) COLLATE utf8mb4_0900_bin NOT NULL,
+  `document_number` varchar(191) COLLATE utf8mb4_0900_bin NOT NULL,
+  `file_path` varchar(500) COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_payout_document_number` (`document_number`),
+  KEY `idx_payout_document_request` (`payout_request_id`),
+  CONSTRAINT `fk_payout_document_request` FOREIGN KEY (`payout_request_id`) REFERENCES `payout_requests` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `chk_payout_document_type` CHECK ((`document_type` in (_utf8mb4'statement',_utf8mb4'receipt',_utf8mb4'invoice')))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE IF NOT EXISTS `payout_webhook_events` (
+  `id` varchar(191) COLLATE utf8mb4_0900_bin NOT NULL,
+  `event_id` varchar(191) COLLATE utf8mb4_0900_bin NOT NULL,
+  `payout_id` varchar(191) COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `event_type` varchar(191) COLLATE utf8mb4_0900_bin NOT NULL,
+  `payload_hash` varchar(64) COLLATE utf8mb4_0900_bin NOT NULL,
+  `processed` tinyint(1) NOT NULL DEFAULT '0',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_payout_webhook_event` (`event_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 CREATE TABLE IF NOT EXISTS `recruiter_pool_requests` (

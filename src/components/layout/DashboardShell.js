@@ -12,12 +12,36 @@ const ROLE_LABELS = {
     team_lead: 'Team Lead',
     recruiter: 'HR Recruiter',
 };
+const TECH_SUPPORT_EMAIL = import.meta.env.VITE_TECH_SUPPORT_EMAIL || 'techsupport@neurotransformers.com';
 export function DashboardShell({ navItems, activeTab, onTabChange, title, subtitle, notifications, onRefreshNotifications, children, }) {
     const { user, mode, idleRemainingSeconds, logout } = useAuth();
     const [collapsed, setCollapsed] = useState(false);
     const [mobileOpen, setMobileOpen] = useState(false);
     const [notifOpen, setNotifOpen] = useState(false);
     const [pwOpen, setPwOpen] = useState(false);
+    useEffect(() => {
+        const sidebars = document.querySelectorAll('.nt-shell');
+        sidebars.forEach((sidebar) => {
+            const footers = Array.from(sidebar.querySelectorAll('div')).filter((element) => (
+                element.classList.contains('border-t')
+                && element.classList.contains('p-3')
+                && element.querySelector('button')
+            ));
+            footers.forEach((footer) => {
+                let contact = footer.querySelector('[data-tech-support-contact]');
+                if (!contact) {
+                    contact = document.createElement('a');
+                    contact.dataset.techSupportContact = 'true';
+                    contact.href = `mailto:${TECH_SUPPORT_EMAIL}`;
+                    contact.className = 'mb-1 block rounded-lg px-3 py-2 text-[10px] font-medium text-slate-600 hover:bg-white hover:text-[#26374b]';
+                    footer.insertBefore(contact, footer.firstChild);
+                }
+                contact.textContent = collapsed ? 'Contact Support' : `Contact: ${TECH_SUPPORT_EMAIL}`;
+                contact.classList.toggle('text-center', collapsed);
+                contact.title = `Contact ${TECH_SUPPORT_EMAIL}`;
+            });
+        });
+    }, [collapsed, mobileOpen]);
     const notifRef = useRef(null);
     useEffect(() => {
         if (!notifOpen)

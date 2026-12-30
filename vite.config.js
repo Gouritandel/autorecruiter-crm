@@ -6,10 +6,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     port: 5173,
-    allowedHosts: (process.env.VITE_ALLOWED_HOSTS || '')
-      .split(',')
-      .map((host) => host.trim())
-      .filter(Boolean),
+    allowedHosts: true,
     proxy: {
       '/api': {
         target: 'http://localhost:4000',

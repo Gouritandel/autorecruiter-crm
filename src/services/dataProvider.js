@@ -737,6 +737,18 @@ export const portalApi = {
     async getPayoutRequests() {
         return apiFetch('/api/payout-requests');
     },
+    async getPayoutDetails() {
+        return apiFetch('/api/payout-details');
+    },
+    async updatePayoutDetails(payload) {
+        return apiFetch('/api/payout-details', {
+            method: 'PUT',
+            body: JSON.stringify(payload),
+        });
+    },
+    async previewPayout(amount) {
+        return apiFetch(`/api/payout-requests/preview/${encodeURIComponent(amount)}`);
+    },
     async createPayoutRequest(payload) {
         return apiFetch('/api/payout-requests', {
             method: 'POST',
@@ -748,6 +760,20 @@ export const portalApi = {
             method: 'PATCH',
             body: JSON.stringify(payload),
         });
+    },
+    async downloadPayoutDocument(id, type) {
+        const token = getStoredToken();
+        const res = await fetch(apiUrl(`/api/payout-requests/${id}/document/${type}`), {
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        if (!res.ok) throw new Error('Unable to download document');
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `${type}-${id}.pdf`;
+        link.click();
+        URL.revokeObjectURL(url);
     },
     async verifyEarning(id, payload) {
         await apiFetch(`/api/earnings/${id}/verify`, {

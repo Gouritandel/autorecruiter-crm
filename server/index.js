@@ -24,8 +24,22 @@ import { candidateMeetsMinimumForPool, educationRank, filterCandidatesForJob } f
 import { recruiterMatchesJob } from './recruiterMatching.js';
 import { isJobAssignableToLeadTeam, isJobOpeningInLeadScope } from './teamScope.js';
 import { calendarDaysBetween, loginStreakWindows, splitAmountIntoHalves } from './incentiveRules.js';
+import {
+    calculateWithdrawalDeductions,
+    createWithdrawalPdf,
+    initiateRazorpayPayout,
+    ledgerHash,
+    paiseToRupees,
+    sendWithdrawalEmail,
+} from './payoutFinancial.js';
 const app = express();
 app.disable('x-powered-by');
+function technicalSupportContact() {
+    const email = String(process.env.TECH_SUPPORT_EMAIL || '').trim();
+    return email
+        ? `For technical help with the withdrawal, contact ${email}.`
+        : 'For technical help with the withdrawal, contact your Admin (TECH_SUPPORT_EMAIL is not configured yet).';
+}
 // The local Cloudflare tunnel connects over loopback and forwards visitor IPs.
 app.set('trust proxy', 'loopback');
 app.use(helmet({
@@ -48,10 +62,159 @@ app.use(cors({
             callback(null, true);
             return;
         }
+        try {
+            const originUrl = new URL(origin);
+            if (originUrl.protocol === 'https:' && originUrl.hostname.endsWith('.trycloudflare.com')) {
+                callback(null, true);
+                return;
+            }
+        } catch {}
         callback(null, false);
     },
     credentials: true,
 }));
+app.post('/api/webhooks/razorpayx', express.raw({ type: 'application/json', limit: '1mb' }), async (req, res) => {
+    const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body || {}));
+    const signature = String(req.headers['x-razorpay-signature'] || '');
+    const secret = process.env.RAZORPAYX_WEBHOOK_SECRET || '';
+    if (!secret) {
+        res.status(503).json({ error: 'RazorpayX webhook secret is not configured' });
+        return;
+    }
+    const expected = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+    if (!signature || signature.length !== expected.length ||
+        !crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) {
+        res.status(401).json({ error: 'Invalid RazorpayX webhook signature' });
+        return;
+    }
+    let payload;
+    try {
+        payload = JSON.parse(rawBody.toString('utf8'));
+    } catch {
+        res.status(400).json({ error: 'Invalid webhook payload' });
+        return;
+    }
+    const eventType = String(payload.event || '');
+    const payoutEntity = payload.payload?.payout?.entity || {};
+    const payoutId = String(payoutEntity.id || '');
+    const eventId = String(payload.event_id || payload.id || `${eventType}:${payoutId}:${payoutEntity.updated_at || ''}`);
+    const payloadHash = crypto.createHash('sha256').update(rawBody).digest('hex');
+    let webhookPaidRequest = null;
+    await db.exec('BEGIN');
+    try {
+        await db.prepare(`
+            INSERT IGNORE INTO payout_webhook_events
+            (id, event_id, payout_id, event_type, payload_hash)
+            VALUES (?, ?, ?, ?, ?)
+        `).run(crypto.randomUUID(), eventId, payoutId, eventType, payloadHash);
+        const existingEvent = await db.prepare('SELECT processed FROM payout_webhook_events WHERE event_id = ? FOR UPDATE').get(eventId);
+        if (existingEvent?.processed) {
+            await db.exec('COMMIT');
+            res.json({ ok: true, duplicate: true });
+            return;
+        }
+        const payout = payoutId
+            ? await db.prepare('SELECT * FROM payout_requests WHERE payout_id = ? FOR UPDATE').get(payoutId)
+            : null;
+        if (payout) {
+            const status = eventType.includes('reversed') ? 'reversed'
+                : eventType.includes('failed') ? 'failed'
+                    : eventType.includes('processed') || eventType.includes('paid') ? 'paid'
+                        : null;
+            if (status) {
+                const utr = payoutEntity.utr ? String(payoutEntity.utr) : payout.utr;
+                await db.prepare(`
+                    UPDATE payout_requests
+                    SET status = ?, utr = COALESCE(?, utr),
+                        paid_at = CASE WHEN ? = 'paid' THEN COALESCE(?, CURRENT_TIMESTAMP(3)) ELSE paid_at END,
+                        failure_reason = CASE WHEN ? IN ('failed', 'reversed') THEN COALESCE(?, failure_reason) ELSE failure_reason END,
+                        updated_at = CURRENT_TIMESTAMP(3)
+                    WHERE id = ?
+                `).run(status, utr, status, payoutEntity.processed_at ? new Date(payoutEntity.processed_at * 1000).toISOString() : null, status, payoutEntity.failure_reason ? String(payoutEntity.failure_reason) : null, payout.id);
+                if (status === 'paid') {
+                    webhookPaidRequest = {
+                        ...payout,
+                        payout_id: payoutId,
+                        utr: utr || payout.utr,
+                        paid_at: payoutEntity.processed_at
+                            ? new Date(payoutEntity.processed_at * 1000).toISOString()
+                            : new Date().toISOString(),
+                    };
+                    await db.prepare(`
+                        UPDATE payout_request_items i
+                        JOIN payout_requests r ON r.id = i.payout_request_id
+                        JOIN recruiter_earnings e ON i.source_type = 'conversion' AND e.id = i.source_id
+                        SET e.status = 'paid', e.paid_at = CURRENT_TIMESTAMP(3)
+                        WHERE r.id = ? AND i.source_type = 'conversion'
+                    `).run(payout.id);
+                }
+            }
+        }
+        await db.prepare('UPDATE payout_webhook_events SET processed = 1 WHERE event_id = ?').run(eventId);
+        await db.exec('COMMIT');
+        if (webhookPaidRequest) {
+            const recruiter = await db.prepare('SELECT id, full_name, email FROM profiles WHERE id = ?').get(webhookPaidRequest.recruiter_id);
+            const candidateRows = await db.prepare(`
+                SELECT DISTINCT cl.id, cl.full_name
+                FROM payout_request_items i
+                JOIN recruiter_earnings e ON i.source_type = 'conversion' AND e.id = i.source_id
+                JOIN candidate_leads cl ON cl.id = e.lead_id
+                WHERE i.payout_request_id = ?
+            `).all(webhookPaidRequest.id);
+            const receiptPath = await createWithdrawalPdf({
+                request: {
+                    id: webhookPaidRequest.id,
+                    invoice_number: `NT-RC-${webhookPaidRequest.id}`,
+                    platform_fee_percent: webhookPaidRequest.platform_fee_percent || 0.02,
+                    payout_id: webhookPaidRequest.payout_id,
+                    utr: webhookPaidRequest.utr,
+                    paid_at: webhookPaidRequest.paid_at,
+                    requester_name: webhookPaidRequest.requester_name,
+                    requester_pan_name: webhookPaidRequest.requester_pan_name,
+                    requester_pan_number: webhookPaidRequest.requester_pan_number,
+                    requester_bank_name: webhookPaidRequest.requester_bank_name,
+                    requester_bank_account_name: webhookPaidRequest.requester_bank_account_name,
+                    requester_bank_account_number: webhookPaidRequest.requester_bank_account_number,
+                    requester_bank_ifsc: webhookPaidRequest.requester_bank_ifsc,
+                    requester_bank_branch: webhookPaidRequest.requester_bank_branch,
+                    requester_upi_id: webhookPaidRequest.requester_upi_id,
+                },
+                recruiter: recruiter ? { id: recruiter.id, full_name: recruiter.full_name, email: recruiter.email } : { id: webhookPaidRequest.recruiter_id },
+                breakdown: {
+                    grossAmountPaise: Number(webhookPaidRequest.gross_amount_paise || 0),
+                    tdsAmountPaise: Number(webhookPaidRequest.tds_amount_paise || 0),
+                    platformFeePaise: Number(webhookPaidRequest.platform_fee_paise || 0),
+                    netAmountPaise: Number(webhookPaidRequest.net_amount_paise || 0),
+                },
+                status: 'Paid',
+                receipt: true,
+                candidates: candidateRows.map((row) => ({ id: String(row.id), full_name: String(row.full_name) })),
+            });
+            const financeRecipients = String(process.env.FINANCE_EMAILS || '')
+                .split(',').map((email) => email.trim()).filter(Boolean);
+            const paidRecipients = [...new Set([recruiter?.email || '', ...financeRecipients].filter(Boolean))];
+            if (paidRecipients.length) {
+                await sendWithdrawalEmail({
+                    to: paidRecipients.join(','),
+                    subject: `Payment Receipt – ${recruiter.full_name} – ₹${paiseToRupees(Number(webhookPaidRequest.net_amount_paise || 0)).toFixed(2)}`,
+                    text: [
+                        `Payment completed: Your RazorpayX payout for withdrawal ${webhookPaidRequest.id} is paid.`,
+                        `Payment ID: ${payoutId}`,
+                        `Net paid: ₹${paiseToRupees(Number(webhookPaidRequest.net_amount_paise || 0)).toFixed(2)}`,
+                        `UTR: ${webhookPaidRequest.utr || 'Not provided by Razorpay yet'}`,
+                        'The final payment receipt is attached.',
+                        technicalSupportContact(),
+                    ].join('\n'),
+                    attachments: [{ filename: `NT-Payment-Receipt-${webhookPaidRequest.id}.pdf`, path: receiptPath }],
+                });
+            }
+        }
+        res.json({ ok: true });
+    } catch (error) {
+        await db.exec('ROLLBACK');
+        throw error;
+    }
+});
 app.use(express.json({ limit: '20mb' }));
 app.use(databaseContextMiddleware);
 const authLimiter = rateLimit({
@@ -3480,6 +3643,9 @@ app.patch('/api/settings', requireAuth, requireRole('admin'), async (req, res) =
         'cross_team_converting_percent',
         'pending_pool_days',
         'stale_pool_days',
+        'withdrawal_lock_days',
+        'tds_percent',
+        'platform_fee_percent',
     ]);
     const body = req.body || {};
     const stmt = db.prepare(`
@@ -5146,6 +5312,8 @@ app.get('/api/earnings', requireAuth, async (req, res) => {
             candidate_joined_at: isJoined ? candidateJoinedAt : null,
             vesting_days_required: vestingReq,
             candidate_days_worked: candidateDaysWorked,
+            lock_eligible_at: candidateJoinedAt ? new Date(new Date(candidateJoinedAt).getTime() + vestingReq * 24 * 60 * 60 * 1000).toISOString() : null,
+            lock_days_remaining: candidateJoinedAt ? Math.max(0, vestingReq - candidateDaysWorked) : vestingReq,
             recruiter_notice_completed: true,
             candidate_tenure_completed: tenureCompleted,
             status: status,
@@ -5291,6 +5459,104 @@ app.get('/api/earnings', requireAuth, async (req, res) => {
     const paidTotal = items.reduce((s, i) => s + i.withdrawn_amount, 0);
     res.json({ items, summary: { pendingVestingTotal, pendingTotal: pendingVestingTotal, eligibleTotal, approvedTotal, paidTotal, availableForWithdrawal: eligibleTotal + approvedTotal, reservedWithdrawalTotal } });
 });
+app.get('/api/payout-details', requireAuth, async (req, res) => {
+    if (req.user.role !== 'recruiter') {
+        res.status(403).json({ error: 'Recruiter payout details only' });
+        return;
+    }
+    const profile = await db.prepare(`
+        SELECT id, full_name, phone, email, payout_method, pan_name, pan_number,
+               bank_name, bank_account_name, bank_account_number, bank_ifsc, bank_branch, upi_id,
+               razorpay_fund_account_id, payout_verified
+        FROM profiles WHERE id = ?
+    `).get(req.user.id);
+    res.json({
+        ...profile,
+        payout_verified: Boolean(profile?.payout_verified),
+    });
+});
+
+app.put('/api/payout-details', requireAuth, requireRole('recruiter'), async (req, res) => {
+    const method = String(req.body?.payout_method || '');
+    if (!['bank', 'upi'].includes(method)) {
+        res.status(400).json({ error: 'Choose bank or UPI payout method' });
+        return;
+    }
+    const panName = String(req.body?.pan_name || '').trim();
+    const panNumber = String(req.body?.pan_number || '').trim().toUpperCase();
+    if (!panName || !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(panNumber)) {
+        res.status(400).json({ error: 'Provide PAN holder name and a valid PAN number' });
+        return;
+    }
+    if (method === 'bank') {
+        const bankName = String(req.body?.bank_name || '').trim();
+        const bankBranch = String(req.body?.bank_branch || '').trim();
+        const accountName = String(req.body?.bank_account_name || '').trim();
+        const accountNumber = String(req.body?.bank_account_number || '').trim();
+        const ifsc = String(req.body?.bank_ifsc || '').trim().toUpperCase();
+        if (!bankName || !bankBranch || !accountName || !accountNumber || !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc)) {
+            res.status(400).json({ error: 'Provide bank name, branch, account holder name, account number and valid IFSC' });
+            return;
+        }
+        await db.prepare(`
+            UPDATE profiles
+            SET payout_method = 'bank', pan_name = ?, pan_number = ?, bank_name = ?,
+                bank_account_name = ?, bank_account_number = ?, bank_ifsc = ?, bank_branch = ?,
+                upi_id = '', payout_verified = 0,
+                razorpay_fund_account_id = NULL, updated_at = CURRENT_TIMESTAMP(3)
+            WHERE id = ?
+        `).run(panName, panNumber, bankName, accountName, accountNumber, ifsc, bankBranch, req.user.id);
+    } else {
+        const upiId = String(req.body?.upi_id || '').trim();
+        if (!/^[a-zA-Z0-9._-]{2,}@[a-zA-Z0-9.-]{2,}$/.test(upiId)) {
+            res.status(400).json({ error: 'Enter a valid UPI ID' });
+            return;
+        }
+        await db.prepare(`
+            UPDATE profiles
+            SET payout_method = 'upi', pan_name = ?, pan_number = ?, upi_id = ?, payout_verified = 0,
+                razorpay_fund_account_id = NULL, updated_at = CURRENT_TIMESTAMP(3)
+            WHERE id = ?
+        `).run(panName, panNumber, upiId, req.user.id);
+    }
+    await writeAuditLog(req.user, 'PAYOUT_DETAILS_UPDATED', 'profile', req.user.id, { payout_method: method });
+    res.json({ ok: true, payout_verified: false });
+});
+
+app.patch('/api/payout-details/:recruiterId/verify', requireAuth, requireRole('admin'), async (req, res) => {
+    const fundAccountId = String(req.body?.razorpay_fund_account_id || '').trim();
+    if (!fundAccountId) {
+        res.status(400).json({ error: 'Razorpay fund account ID is required for verification' });
+        return;
+    }
+    const result = await db.prepare(`
+        UPDATE profiles
+        SET payout_verified = 1, razorpay_fund_account_id = ?, updated_at = CURRENT_TIMESTAMP(3)
+        WHERE id = ? AND role = 'recruiter'
+    `).run(fundAccountId, String(req.params.recruiterId));
+    if (!result.changes) {
+        res.status(404).json({ error: 'Recruiter not found' });
+        return;
+    }
+    await writeAuditLog(req.user, 'PAYOUT_DETAILS_VERIFIED', 'profile', req.params.recruiterId, { fundAccountId });
+    res.json({ ok: true });
+});
+
+app.get('/api/payout-requests/preview/:amount', requireAuth, requireRole('recruiter'), async (req, res) => {
+    const amount = Number(req.params.amount);
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+        res.status(400).json({ error: 'Enter a positive whole-rupee withdrawal amount' });
+        return;
+    }
+    const tdsPercent = Math.max(0, Number(await getSetting('tds_percent', '2')));
+    const platformFeePercent = Math.max(0, Number(await getSetting('platform_fee_percent', '0.02')));
+    res.json({
+        ...calculateWithdrawalDeductions(amount, tdsPercent, platformFeePercent),
+        tdsPercent,
+        platformFeePercent,
+    });
+});
+
 app.get('/api/payout-requests', requireAuth, async (req, res) => {
     const user = req.user;
     let scopeSql = '';
@@ -5326,9 +5592,11 @@ app.get('/api/payout-requests', requireAuth, async (req, res) => {
     const requestIds = requests.map((request) => String(request.id));
     const placeholders = requestIds.map(() => '?').join(',');
     const items = await db.prepare(`
-        SELECT i.*, r.status AS request_status
+        SELECT i.*, r.status AS request_status, cl.id AS candidate_id, cl.full_name AS candidate_name
         FROM payout_request_items i
         JOIN payout_requests r ON r.id = i.payout_request_id
+        LEFT JOIN recruiter_earnings e ON i.source_type = 'conversion' AND e.id = i.source_id
+        LEFT JOIN candidate_leads cl ON cl.id = e.lead_id
         WHERE i.payout_request_id IN (${placeholders})
         ORDER BY i.created_at
     `).all(...requestIds);
@@ -5340,6 +5608,8 @@ app.get('/api/payout-requests', requireAuth, async (req, res) => {
         itemsByRequest.get(key).push({
             source_type: String(item.source_type),
             source_id: String(item.source_id),
+            candidate_id: item.candidate_id ? String(item.candidate_id) : '',
+            candidate_name: item.candidate_name ? String(item.candidate_name) : '',
             amount: Number(item.amount),
         });
     }
@@ -5348,6 +5618,55 @@ app.get('/api/payout-requests', requireAuth, async (req, res) => {
         amount: Number(request.amount),
         items: itemsByRequest.get(String(request.id)) || [],
     })));
+});
+app.get('/api/payout-requests/:id/document/:type', requireAuth, async (req, res) => {
+    const requestId = String(req.params.id);
+    const payout = await db.prepare(`
+        SELECT pr.*, p.full_name, p.email
+        FROM payout_requests pr JOIN profiles p ON p.id = pr.recruiter_id
+        WHERE pr.id = ?
+    `).get(requestId);
+    if (!payout) {
+        res.status(404).json({ error: 'Payout request not found' });
+        return;
+    }
+    if (req.user.role === 'recruiter' && String(payout.recruiter_id) !== req.user.id) {
+        res.status(403).json({ error: 'You cannot download another recruiter’s document' });
+        return;
+    }
+    if (req.user.role === 'team_lead') {
+        const teamIds = await getLeadTeamIdsForLead(req.user.id);
+        const ownerTeam = await db.prepare('SELECT team_id FROM profiles WHERE id = ?').get(payout.recruiter_id);
+        if (!ownerTeam || !teamIds.includes(String(ownerTeam.team_id))) {
+            res.status(403).json({ error: 'You cannot download this document' });
+            return;
+        }
+    }
+    const receipt = String(req.params.type) === 'receipt';
+    const invoice = String(req.params.type) === 'invoice';
+    const breakdown = {
+        grossAmountPaise: Number(payout.gross_amount_paise || 0),
+        tdsAmountPaise: Number(payout.tds_amount_paise || 0),
+        platformFeePaise: Number(payout.platform_fee_paise || 0),
+        netAmountPaise: Number(payout.net_amount_paise || 0),
+    };
+    const candidateRows = await db.prepare(`
+        SELECT DISTINCT cl.id, cl.full_name
+        FROM payout_request_items i
+        JOIN recruiter_earnings e ON i.source_type = 'conversion' AND e.id = i.source_id
+        JOIN candidate_leads cl ON cl.id = e.lead_id
+        WHERE i.payout_request_id = ?
+    `).all(requestId);
+    const filePath = await createWithdrawalPdf({
+        request: payout,
+        recruiter: { id: payout.recruiter_id, full_name: payout.full_name },
+        breakdown,
+        status: payout.status,
+        receipt,
+        invoice,
+        candidates: candidateRows.map((row) => ({ id: String(row.id), full_name: String(row.full_name) })),
+    });
+    res.download(filePath);
 });
 app.post('/api/payout-requests', requireAuth, requireRole('recruiter'), async (req, res) => {
     const amount = Number(req.body?.amount);
@@ -5359,7 +5678,10 @@ app.post('/api/payout-requests', requireAuth, requireRole('recruiter'), async (r
     let transactionOpen = true;
     try {
         const recruiter = await db.prepare(`
-            SELECT id FROM profiles
+            SELECT id, full_name, email, phone, payout_method, pan_name, pan_number,
+                   bank_name, bank_account_name, bank_account_number, bank_ifsc, bank_branch,
+                   upi_id, razorpay_fund_account_id, payout_verified
+            FROM profiles
             WHERE id = ? AND role = 'recruiter' AND is_active = 1
             FOR UPDATE
         `).get(req.user.id);
@@ -5380,11 +5702,46 @@ app.post('/api/payout-requests', requireAuth, requireRole('recruiter'), async (r
             });
             return;
         }
+        if (!recruiter.payout_verified || !recruiter.payout_method ||
+            !recruiter.razorpay_fund_account_id) {
+            await db.exec('ROLLBACK');
+            transactionOpen = false;
+            res.status(400).json({ error: 'Verified payout bank account or UPI details are required before withdrawal' });
+            return;
+        }
+        const tdsPercent = Math.max(0, Number(await getSetting('tds_percent', '2')));
+        const platformFeePercent = Math.max(0, Number(await getSetting('platform_fee_percent', '0.02')));
+        const breakdown = calculateWithdrawalDeductions(amount, tdsPercent, platformFeePercent);
         const requestId = crypto.randomUUID();
+        const idempotencyKey = `ntwd-${requestId}`;
         await db.prepare(`
-            INSERT INTO payout_requests (id, recruiter_id, amount, status)
-            VALUES (?, ?, ?, 'pending')
-        `).run(requestId, req.user.id, amount);
+            INSERT INTO payout_requests
+            (id, recruiter_id, amount, gross_amount_paise, tds_amount_paise, platform_fee_paise,
+             net_amount_paise, platform_fee_percent, status, idempotency_key, requester_name,
+             requester_pan_name, requester_pan_number, requester_bank_name,
+             requester_bank_account_name, requester_bank_account_number, requester_bank_ifsc,
+             requester_bank_branch, requester_upi_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+            requestId,
+            req.user.id,
+            amount,
+            breakdown.grossAmountPaise,
+            breakdown.tdsAmountPaise,
+            breakdown.platformFeePaise,
+            breakdown.netAmountPaise,
+            platformFeePercent,
+            idempotencyKey,
+            recruiter.full_name,
+            recruiter.pan_name,
+            recruiter.pan_number,
+            recruiter.bank_name,
+            recruiter.bank_account_name,
+            recruiter.bank_account_number,
+            recruiter.bank_ifsc,
+            recruiter.bank_branch,
+            recruiter.upi_id
+        );
         let remaining = amount;
         for (const source of sources) {
             if (remaining <= 0)
@@ -5396,11 +5753,100 @@ app.post('/api/payout-requests', requireAuth, requireRole('recruiter'), async (r
             `).run(crypto.randomUUID(), requestId, source.sourceType, source.sourceId, allocationAmount);
             remaining -= allocationAmount;
         }
-        await writeAuditLog(req.user, 'PAYOUT_REQUESTED', 'payout_request', requestId, { amount });
+        const lastLedger = await db.prepare(`
+            SELECT immutable_hash FROM financial_ledger
+            WHERE recruiter_id = ? ORDER BY created_at DESC, id DESC LIMIT 1
+        `).get(req.user.id);
+        const ledgerEntry = {
+            entry_type: 'withdrawal_reserved',
+            amount_paise: breakdown.grossAmountPaise,
+            payout_request_id: requestId,
+            actor_id: req.user.id,
+        };
+        await db.prepare(`
+            INSERT INTO financial_ledger
+            (id, recruiter_id, payout_request_id, entry_type, amount_paise, balance_paise_after, immutable_hash, details, actor_id)
+            VALUES (?, ?, ?, 'withdrawal_reserved', ?, ?, ?, ?, ?)
+        `).run(
+            crypto.randomUUID(),
+            req.user.id,
+            requestId,
+            breakdown.grossAmountPaise,
+            Math.max(0, (available - amount) * 100),
+            ledgerHash(lastLedger?.immutable_hash, ledgerEntry),
+            JSON.stringify(ledgerEntry),
+            req.user.id
+        );
+        const statementNumber = `NT-ST-${requestId}`;
+        await db.prepare(`
+            INSERT INTO payout_documents
+            (id, payout_request_id, document_type, document_number)
+            VALUES (?, ?, 'statement', ?)
+        `).run(crypto.randomUUID(), requestId, statementNumber);
+        await writeAuditLog(req.user, 'PAYOUT_REQUESTED', 'payout_request', requestId, {
+            amount,
+            ...breakdown,
+            tds_percent: tdsPercent,
+        });
         await db.exec('COMMIT');
         transactionOpen = false;
-        await notifyAdmins('Payout Request', `${req.user.name || req.user.full_name || 'A recruiter'} requested ₹${amount.toLocaleString('en-IN')} for withdrawal.`);
-        res.status(201).json({ id: requestId, amount, status: 'pending' });
+        try {
+            await createWithdrawalPdf({
+                request: { id: requestId, tds_percent: tdsPercent },
+                recruiter,
+                breakdown,
+            });
+        } catch (error) {
+            console.error('Failed to generate withdrawal statement:', error);
+        }
+        const subject = `New Withdrawal Request – ${recruiter.full_name || 'Recruiter'} – ₹${amount.toLocaleString('en-IN')}`;
+        const text = [
+            `Recruiter: ${recruiter.full_name} (${recruiter.id})`,
+            `Email: ${recruiter.email}`,
+            `Phone: ${recruiter.phone || '-'}`,
+            `PAN: ${recruiter.pan_name} (${recruiter.pan_number})`,
+            recruiter.payout_method === 'upi'
+                ? `UPI ID: ${recruiter.upi_id}`
+                : `Bank: ${recruiter.bank_name}, ${recruiter.bank_branch}`,
+            recruiter.payout_method === 'bank'
+                ? `Account Holder: ${recruiter.bank_account_name}`
+                : '',
+            recruiter.payout_method === 'bank'
+                ? `Account Number / IFSC: ${recruiter.bank_account_number} / ${recruiter.bank_ifsc}`
+                : '',
+            `Withdrawal Request ID: ${requestId}`,
+            `Requested Amount: ₹${amount.toLocaleString('en-IN')}`,
+            `TDS Deduction: ₹${paiseToRupees(breakdown.tdsAmountPaise).toFixed(2)}`,
+            `Platform Fee: ₹${paiseToRupees(breakdown.platformFeePaise).toFixed(2)}`,
+            `Net Payable Amount: ₹${paiseToRupees(breakdown.netAmountPaise).toFixed(2)}`,
+            `Request Date and Time: ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}`,
+        ].join('\n');
+        await notifyAdmins('Payout Request', `${recruiter.full_name || 'A recruiter'} requested ₹${amount.toLocaleString('en-IN')} for withdrawal.`);
+        const adminRecipients = (await db.prepare("SELECT email FROM profiles WHERE role = 'admin' AND is_active = 1").all())
+            .map((row) => String(row.email)).filter(Boolean);
+        const financeRecipients = String(process.env.FINANCE_EMAILS || '')
+            .split(',').map((email) => email.trim()).filter(Boolean);
+        const reviewRecipients = [...new Set([
+            ...adminRecipients,
+            process.env.ADMIN_EMAIL || '',
+            ...financeRecipients,
+        ].filter(Boolean))];
+        if (reviewRecipients.length) await sendWithdrawalEmail({ to: reviewRecipients.join(','), subject, text });
+        await sendWithdrawalEmail({
+            to: recruiter.email,
+            subject: `Withdrawal Request Submitted – ${requestId}`,
+            text: `${text}\n\nYour withdrawal request has been submitted and is pending approval.`,
+        });
+        res.status(201).json({
+            id: requestId,
+            amount,
+            status: 'pending',
+            grossAmountPaise: breakdown.grossAmountPaise,
+            tdsAmountPaise: breakdown.tdsAmountPaise,
+            platformFeePaise: breakdown.platformFeePaise,
+            netAmountPaise: breakdown.netAmountPaise,
+            documentNumber: statementNumber,
+        });
     }
     catch (error) {
         if (transactionOpen)
@@ -5408,7 +5854,7 @@ app.post('/api/payout-requests', requireAuth, requireRole('recruiter'), async (r
         throw error;
     }
 });
-app.patch('/api/payout-requests/:id', requireAuth, requireRole('admin', 'team_lead'), async (req, res) => {
+app.patch('/api/payout-requests/:id', requireAuth, requireRole('admin'), async (req, res) => {
     const nextStatus = String(req.body?.status || '');
     if (!['approved', 'rejected', 'paid'].includes(nextStatus)) {
         res.status(400).json({ error: 'Choose approved, rejected, or paid' });
@@ -5419,7 +5865,8 @@ app.patch('/api/payout-requests/:id', requireAuth, requireRole('admin', 'team_le
     let transactionOpen = true;
     try {
         const payout = await db.prepare(`
-            SELECT pr.*, p.team_id, p.full_name AS recruiter_name
+            SELECT pr.*, p.team_id, p.full_name AS recruiter_name, p.email AS recruiter_email,
+                   p.payout_method, p.razorpay_fund_account_id, p.payout_verified
             FROM payout_requests pr
             JOIN profiles p ON p.id = pr.recruiter_id
             WHERE pr.id = ?
@@ -5454,6 +5901,10 @@ app.patch('/api/payout-requests/:id', requireAuth, requireRole('admin', 'team_le
         }
         const now = new Date().toISOString();
         const notes = typeof req.body?.notes === 'string' ? req.body.notes.trim().slice(0, 2000) : '';
+        let payoutApprovedInvoice = null;
+        let payoutPaidReceipt = null;
+        let payoutInitiationMessage = '';
+        let payoutInitiatedId = payout.payout_id ? String(payout.payout_id) : '';
         await db.prepare(`
             UPDATE payout_requests
             SET status = ?,
@@ -5464,6 +5915,92 @@ app.patch('/api/payout-requests/:id', requireAuth, requireRole('admin', 'team_le
                 updated_at = CURRENT_TIMESTAMP(3)
             WHERE id = ?
         `).run(nextStatus, nextStatus, req.user.id, nextStatus, now, nextStatus, now, notes, notes, requestId);
+        if (nextStatus === 'approved') {
+            if (!payout.payout_verified || !payout.razorpay_fund_account_id) {
+                await db.exec('ROLLBACK');
+                transactionOpen = false;
+                res.status(400).json({ error: 'Cannot approve: recruiter payout details are not verified' });
+                return;
+            }
+            const tdsPercent = Math.max(0, Number(await getSetting('tds_percent', '2')));
+            const invoiceNumber = `NT-IN-${requestId}`;
+            const invoiceBreakdown = {
+                grossAmountPaise: Number(payout.gross_amount_paise || payout.amount * 100),
+                tdsAmountPaise: Number(payout.tds_amount_paise || 0),
+                platformFeePaise: Number(payout.platform_fee_paise || 0),
+                netAmountPaise: Number(payout.net_amount_paise || 0),
+            };
+            const candidateRows = await db.prepare(`
+                SELECT DISTINCT cl.id, cl.full_name
+                FROM payout_request_items i
+                JOIN recruiter_earnings e ON i.source_type = 'conversion' AND e.id = i.source_id
+                JOIN candidate_leads cl ON cl.id = e.lead_id
+                WHERE i.payout_request_id = ?
+            `).all(requestId);
+            await db.prepare(`
+                INSERT IGNORE INTO payout_documents
+                (id, payout_request_id, document_type, document_number)
+                VALUES (?, ?, 'invoice', ?)
+            `).run(crypto.randomUUID(), requestId, invoiceNumber);
+            try {
+                const payoutResult = await initiateRazorpayPayout({
+                    request: { id: requestId, idempotency_key: payout.idempotency_key },
+                    recruiter: payout,
+                    netAmountPaise: Number(payout.net_amount_paise || 0),
+                });
+                if (!payoutResult.skipped) {
+                    payoutInitiatedId = String(payoutResult.payout.id);
+                    await db.prepare(`
+                        UPDATE payout_requests
+                        SET status = 'processing', payout_id = ?, transaction_reference = ?, updated_at = CURRENT_TIMESTAMP(3)
+                        WHERE id = ?
+                    `).run(
+                        payoutInitiatedId,
+                        payoutResult.payout.reference_id ? String(payoutResult.payout.reference_id) : requestId,
+                        requestId
+                    );
+                } else {
+                    payoutInitiationMessage = payoutResult.reason || 'Payout was not initiated; check RazorpayX configuration.';
+                }
+            } catch (error) {
+                payoutInitiationMessage = String(error.message || 'RazorpayX payout initiation failed').slice(0, 2000);
+                await db.prepare(`
+                    UPDATE payout_requests
+                    SET status = 'failed', failure_reason = ?, updated_at = CURRENT_TIMESTAMP(3)
+                    WHERE id = ?
+                `).run(String(error.message || 'RazorpayX payout initiation failed').slice(0, 2000), requestId);
+            }
+            payoutApprovedInvoice = await createWithdrawalPdf({
+                request: {
+                    id: requestId,
+                    invoice_number: invoiceNumber,
+                    tds_percent: tdsPercent,
+                    platform_fee_percent: payout.platform_fee_percent || 0.02,
+                    payout_id: payoutInitiatedId,
+                    transaction_reference: payout.transaction_reference,
+                    utr: payout.utr,
+                    paid_at: payout.paid_at,
+                    requester_name: payout.requester_name,
+                    requester_pan_name: payout.requester_pan_name,
+                    requester_pan_number: payout.requester_pan_number,
+                    requester_bank_name: payout.requester_bank_name,
+                    requester_bank_account_name: payout.requester_bank_account_name,
+                    requester_bank_account_number: payout.requester_bank_account_number,
+                    requester_bank_ifsc: payout.requester_bank_ifsc,
+                    requester_bank_branch: payout.requester_bank_branch,
+                    requester_upi_id: payout.requester_upi_id,
+                },
+                recruiter: {
+                    id: payout.recruiter_id,
+                    full_name: payout.recruiter_name,
+                    email: payout.recruiter_email,
+                },
+                breakdown: invoiceBreakdown,
+                status: payoutInitiatedId ? 'Approved - Processing' : 'Approved - Awaiting Payment Setup',
+                invoice: true,
+                candidates: candidateRows.map((row) => ({ id: String(row.id), full_name: String(row.full_name) })),
+            });
+        }
         if (nextStatus === 'paid') {
             const requestItems = await db.prepare('SELECT source_type, source_id FROM payout_request_items WHERE payout_request_id = ?').all(requestId);
             for (const item of requestItems) {
@@ -5497,6 +6034,50 @@ app.patch('/api/payout-requests/:id', requireAuth, requireRole('admin', 'team_le
                     WHERE id = ?
                 `).run(now, item.source_id);
             }
+            const receiptNumber = `NT-RC-${requestId}`;
+            await db.prepare(`
+                INSERT IGNORE INTO payout_documents
+                (id, payout_request_id, document_type, document_number)
+                VALUES (?, ?, 'receipt', ?)
+            `).run(crypto.randomUUID(), requestId, receiptNumber);
+            const paidBreakdown = {
+                grossAmountPaise: Number(payout.gross_amount_paise || payout.amount * 100),
+                tdsAmountPaise: Number(payout.tds_amount_paise || 0),
+                platformFeePaise: Number(payout.platform_fee_paise || 0),
+                netAmountPaise: Number(payout.net_amount_paise || 0),
+            };
+            const paidCandidateRows = await db.prepare(`
+                SELECT DISTINCT cl.id, cl.full_name
+                FROM payout_request_items i
+                JOIN recruiter_earnings e ON i.source_type = 'conversion' AND e.id = i.source_id
+                JOIN candidate_leads cl ON cl.id = e.lead_id
+                WHERE i.payout_request_id = ?
+            `).all(requestId);
+            payoutPaidReceipt = await createWithdrawalPdf({
+                request: {
+                    id: requestId,
+                    invoice_number: `NT-RC-${requestId}`,
+                    platform_fee_percent: payout.platform_fee_percent || 0.02,
+                    paid_at: now,
+                    payout_id: payout.payout_id,
+                    transaction_reference: payout.transaction_reference,
+                    utr: payout.utr,
+                    requester_name: payout.requester_name,
+                    requester_pan_name: payout.requester_pan_name,
+                    requester_pan_number: payout.requester_pan_number,
+                    requester_bank_name: payout.requester_bank_name,
+                    requester_bank_account_name: payout.requester_bank_account_name,
+                    requester_bank_account_number: payout.requester_bank_account_number,
+                    requester_bank_ifsc: payout.requester_bank_ifsc,
+                    requester_bank_branch: payout.requester_bank_branch,
+                    requester_upi_id: payout.requester_upi_id,
+                },
+                recruiter: { id: payout.recruiter_id, full_name: payout.recruiter_name, email: payout.recruiter_email },
+                breakdown: paidBreakdown,
+                status: 'Paid',
+                receipt: true,
+                candidates: paidCandidateRows.map((row) => ({ id: String(row.id), full_name: String(row.full_name) })),
+            });
         }
         await writeAuditLog(req.user, 'PAYOUT_REQUEST_STATUS_UPDATED', 'payout_request', requestId, {
             previous_status: currentStatus,
@@ -5511,6 +6092,50 @@ app.patch('/api/payout-requests/:id', requireAuth, requireRole('admin', 'team_le
             `Your ₹${Number(payout.amount).toLocaleString('en-IN')} withdrawal request is now ${nextStatus}.`,
             null
         );
+        if (nextStatus === 'approved' && payoutApprovedInvoice) {
+            const financeRecipients = String(process.env.FINANCE_EMAILS || '')
+                .split(',').map((email) => email.trim()).filter(Boolean);
+            const approvalRecipients = [...new Set([payout.recruiter_email || '', ...financeRecipients].filter(Boolean))];
+            if (approvalRecipients.length) await sendWithdrawalEmail({
+                to: approvalRecipients.join(','),
+                subject: `Withdrawal Invoice Approved – ${payout.recruiter_name} – ₹${Number(payout.amount).toLocaleString('en-IN')}`,
+                text: [
+                    `Withdrawal request ${requestId} was approved by ${req.user.full_name}.`,
+                    `Requested Amount: ₹${Number(payout.amount).toLocaleString('en-IN')}`,
+                    `Net Payable Amount: ₹${paiseToRupees(Number(payout.net_amount_paise || 0)).toFixed(2)}`,
+                    payoutInitiationMessage
+                        ? `RazorpayX payout was not initiated: ${payoutInitiationMessage}`
+                        : `RazorpayX payout initiated. Payment ID: ${payoutInitiatedId || 'see attached invoice'}`,
+                    'The approved withdrawal invoice is attached to this email.',
+                    technicalSupportContact(),
+                ].join('\n'),
+                attachments: [{
+                    filename: `NT-Withdrawal-Invoice-${requestId}.pdf`,
+                    path: payoutApprovedInvoice,
+                }],
+            });
+        }
+        if (nextStatus === 'paid' && payoutPaidReceipt) {
+            const financeRecipients = String(process.env.FINANCE_EMAILS || '')
+                .split(',').map((email) => email.trim()).filter(Boolean);
+            const paidRecipients = [...new Set([payout.recruiter_email || '', ...financeRecipients].filter(Boolean))];
+            if (paidRecipients.length) await sendWithdrawalEmail({
+                to: paidRecipients.join(','),
+                subject: `Payment Receipt – ${payout.recruiter_name} – ₹${paiseToRupees(Number(payout.net_amount_paise || 0)).toFixed(2)}`,
+                text: [
+                    `Payment completed: Your withdrawal ${requestId} has been paid.`,
+                    `Payment ID: ${payout.payout_id || payout.transaction_reference || 'Not available'}`,
+                    `Net paid: ₹${paiseToRupees(Number(payout.net_amount_paise || 0)).toFixed(2)}`,
+                    `UTR: ${payout.utr || 'Not provided by Razorpay yet'}`,
+                    'The final payment receipt is attached.',
+                    technicalSupportContact(),
+                ].join('\n'),
+                attachments: [{
+                    filename: `NT-Payment-Receipt-${requestId}.pdf`,
+                    path: payoutPaidReceipt,
+                }],
+            });
+        }
         res.json({ ok: true, status: nextStatus });
     }
     catch (error) {

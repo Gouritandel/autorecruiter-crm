@@ -334,7 +334,7 @@ export function AdminDashboard() {
         { id: 'attendance', label: 'Attendance', icon: Clock, badge: workSessions?.totals.activeNow || undefined },
         { id: 'clients', label: 'Clients & Jobs', icon: Building2, badge: jobs.filter((j) => j.status === 'open').length },
         { id: 'announcements', label: 'Updates', icon: Megaphone, badge: announcements.filter((a) => a.is_active).length },
-        { id: 'budget', label: 'Incentives', icon: Wallet, badge: earnings.items.length },
+        { id: 'budget', label: 'Incentives & Payouts', icon: Wallet, badge: earnings.items.length },
         { id: 'reports', label: 'Reports', icon: FileSpreadsheet },
         { id: 'audit', label: 'Audit Log', icon: Shield },
         { id: 'security', label: 'Security', icon: Lock, badge: security?.events.filter((e) => SUSPICIOUS_EVENT_TYPES.has(e.event_type)).length },

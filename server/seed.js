@@ -40,6 +40,7 @@ async function insertTeam(name, clientId, jobId, region) {
 async function insertUser(opts) {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
+    const noticeStartDate = daysAgo(opts.noticeElapsedDays || 0).slice(0, 10);
     await db.prepare(`
     INSERT INTO profiles (id, full_name, email, password_hash, phone, role, team_id, languages, daily_target, weekly_target, monthly_target, notice_period_days, notice_start_date, is_active, last_active_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 30, ?, 1, ?)
@@ -55,7 +56,7 @@ async function insertUser(opts) {
         opts.dailyTarget || 10,
         (opts.dailyTarget || 10) * 5,
         (opts.dailyTarget || 10) * 20,
-        now.slice(0, 10),
+        noticeStartDate,
         now
     );
     return id;
@@ -123,8 +124,108 @@ async function insertHistory(leadId, status, remark) {
 export async function seedDemoData() {
     return withDatabaseContext(async () => {
     const count = Number((await db.prepare('SELECT COUNT(*) as cnt FROM profiles').get()).cnt || 0);
-    if (count > 0)
-        return false;
+    if (count > 0) {
+        await db.exec('BEGIN');
+        try {
+            let paytm = await db.prepare("SELECT id FROM client_companies WHERE name = 'Paytm'").get();
+            if (!paytm) {
+                const paytmId = await insertClient('Paytm', 'FinTech', 'Noida');
+                paytm = { id: paytmId };
+            }
+            let paytmJob = await db.prepare('SELECT id FROM job_openings WHERE client_id = ? ORDER BY created_at LIMIT 1').get(paytm.id);
+            if (!paytmJob) {
+                const paytmJobId = await insertJob(
+                    paytm.id,
+                    'Paytm Field Sales Executive',
+                    'Pan India',
+                    ['Hindi', 'English'],
+                    '₹28,000 - ₹45,000 CTC',
+                    'Demo role for recruitment incentive testing.'
+                );
+                paytmJob = { id: paytmJobId };
+            }
+            let paytmTeam = await db.prepare("SELECT id FROM teams WHERE name = 'Paytm Sales Recruitment'").get();
+            if (!paytmTeam) {
+                const paytmTeamId = await insertTeam('Paytm Sales Recruitment', paytm.id, paytmJob.id, 'North & West India');
+                paytmTeam = { id: paytmTeamId };
+            }
+            let rohan = await db.prepare("SELECT id, team_id FROM profiles WHERE email = 'rohan@neurotransformers.demo'").get();
+            if (!rohan) {
+                const rohanId = await insertUser({
+                    name: 'Rohan Mehta',
+                    email: 'rohan@neurotransformers.demo',
+                    role: 'recruiter',
+                    teamId: paytmTeam.id,
+                    languages: ['Hindi', 'English'],
+                    dailyTarget: 10,
+                    noticeElapsedDays: 40,
+                });
+                rohan = { id: rohanId, team_id: paytmTeam.id };
+            }
+            await db.prepare(`
+                UPDATE profiles
+                SET password_hash = ?, team_id = ?, notice_period_days = 30, notice_start_date = ?,
+                    pan_name = 'Rohan Mehta', pan_number = 'ABCDE1234F',
+                    payout_method = 'bank', bank_name = 'HDFC Bank',
+                    bank_branch = 'Andheri East', bank_account_name = 'Rohan Mehta',
+                    bank_account_number = '50100123456789', bank_ifsc = 'HDFC0001234',
+                    payout_verified = 1, razorpay_fund_account_id = 'fa_demo_rohan'
+                WHERE id = ?
+            `).run(hashPassword(DEMO_PASSWORD), paytmTeam.id, daysAgo(40).slice(0, 10), rohan.id);
+            for (const milestone of [
+                { name: '30-Day Joined Candidate', phone: '9876500504', joinedDays: 30, amount: 700, type: 'regular', source: '30-Day Retention Demo' },
+                { name: '60-Day Joined Candidate', phone: '9876500503', joinedDays: 60, amount: 1000, type: 'self_referral', source: 'Retention Demo' },
+            ]) {
+                let lead = await db.prepare('SELECT id FROM candidate_leads WHERE source_batch = ?').get(milestone.source);
+                if (!lead) {
+                    const leadId = await insertLead({
+                        name: milestone.name,
+                        phone: milestone.phone,
+                        language: 'Hindi',
+                        city: 'Delhi',
+                        teamId: paytmTeam.id,
+                        clientId: paytm.id,
+                        jobId: paytmJob.id,
+                        assignedTo: rohan.id,
+                        classification: 'interested',
+                        status: 'Joined',
+                        joinedCompanyAt: daysAgo(milestone.joinedDays),
+                        batchNumber: 2,
+                        batchUnlocked: false,
+                        sourceBatch: milestone.source,
+                    });
+                    lead = { id: leadId };
+                }
+                const earning = await db.prepare(
+                    'SELECT id FROM recruiter_earnings WHERE recruiter_id = ? AND lead_id = ?'
+                ).get(rohan.id, lead.id);
+                if (!earning) {
+                    await db.prepare(`
+                        INSERT INTO recruiter_earnings
+                        (id, recruiter_id, lead_id, client_id, job_opening_id, incentive_type, amount,
+                         candidate_joined_at, vesting_days_required, candidate_tenure_completed, status, notes)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'eligible', ?)
+                    `).run(
+                        crypto.randomUUID(),
+                        rohan.id,
+                        lead.id,
+                        paytm.id,
+                        paytmJob.id,
+                        milestone.type,
+                        milestone.amount,
+                        daysAgo(milestone.joinedDays),
+                        milestone.joinedDays,
+                        `Demo candidate completed exactly ${milestone.joinedDays} days`
+                    );
+                }
+            }
+            await db.exec('COMMIT');
+            return true;
+        } catch (err) {
+            await db.exec('ROLLBACK');
+            throw err;
+        }
+    }
     await db.exec('BEGIN');
     try {
         const paytm = await insertClient('Paytm', 'FinTech', 'Noida');
@@ -173,8 +274,17 @@ export async function seedDemoData() {
             { name: 'Priya Nair', email: 'priya@neurotransformers.demo', role: 'recruiter', teamId: paytmTeam, languages: ['Hindi', 'English', 'Tamil'], dailyTarget: 10 }
         );
         const rohanId = await insertUser(
-            { name: 'Rohan Mehta', email: 'rohan@neurotransformers.demo', role: 'recruiter', teamId: paytmTeam, languages: ['Hindi', 'English'], dailyTarget: 10 }
+            { name: 'Rohan Mehta', email: 'rohan@neurotransformers.demo', role: 'recruiter', teamId: paytmTeam, languages: ['Hindi', 'English'], dailyTarget: 10, noticeElapsedDays: 40 }
         );
+        await db.prepare(`
+            UPDATE profiles
+            SET pan_name = 'Rohan Mehta', pan_number = 'ABCDE1234F',
+                payout_method = 'bank', bank_name = 'HDFC Bank',
+                bank_branch = 'Andheri East', bank_account_name = 'Rohan Mehta',
+                bank_account_number = '50100123456789', bank_ifsc = 'HDFC0001234',
+                payout_verified = 1, razorpay_fund_account_id = 'fa_demo_rohan'
+            WHERE id = ?
+        `).run(rohanId);
         const snehaId = await insertUser(
             { name: 'Sneha Kulkarni', email: 'sneha@neurotransformers.demo', role: 'recruiter', teamId: bajajTeam, languages: ['Marathi', 'Hindi', 'Gujarati'], dailyTarget: 10 }
         );
@@ -349,13 +459,29 @@ export async function seedDemoData() {
             'Pending',
             'Candidate requested callback after two working days'
         );
-        // Wallet demo records: one still vesting, one already eligible for admin approval.
+        // Wallet demo records: 30-day and 60-day candidate vesting milestones.
+        const thirtyDayLeadId = await insertLead({
+            name: '30-Day Joined Candidate',
+            phone: '9876500504',
+            language: 'Hindi',
+            city: 'Delhi',
+            teamId: paytmTeam,
+            clientId: paytm,
+            jobId: paytmJob,
+            assignedTo: rohanId,
+            classification: 'interested',
+            status: 'Joined',
+            joinedCompanyAt: daysAgo(30),
+            batchNumber: 2,
+            batchUnlocked: false,
+            sourceBatch: '30-Day Retention Demo',
+        });
         await db.prepare(`
       INSERT INTO recruiter_earnings (id, recruiter_id, lead_id, client_id, job_opening_id, incentive_type, amount, candidate_joined_at, vesting_days_required, candidate_tenure_completed, status, notes)
-      VALUES (?, ?, ?, ?, ?, 'regular', 700, ?, 60, 0, 'pending', 'Demo fresh lead conversion pending 60-day retention')
-    `).run(crypto.randomUUID(), priyaId, referralId, paytm, paytmJob, daysAgo(20));
+      VALUES (?, ?, ?, ?, ?, 'regular', 700, ?, 30, 1, 'eligible', 'Demo candidate completed exactly 30 days')
+    `).run(crypto.randomUUID(), rohanId, thirtyDayLeadId, paytm, paytmJob, daysAgo(30));
         const joinedLeadId = await insertLead({
-            name: 'Joined Retention Candidate',
+            name: '60-Day Joined Candidate',
             phone: '9876500503',
             language: 'Hindi',
             city: 'Delhi',
@@ -365,7 +491,7 @@ export async function seedDemoData() {
             assignedTo: rohanId,
             classification: 'interested',
             status: 'Joined',
-            joinedCompanyAt: daysAgo(65),
+            joinedCompanyAt: daysAgo(60),
             batchNumber: 2,
             batchUnlocked: false,
             sourceBatch: 'Retention Demo',
@@ -373,7 +499,7 @@ export async function seedDemoData() {
         await db.prepare(`
       INSERT INTO recruiter_earnings (id, recruiter_id, lead_id, client_id, job_opening_id, incentive_type, amount, candidate_joined_at, vesting_days_required, candidate_tenure_completed, status, notes)
       VALUES (?, ?, ?, ?, ?, 'self_referral', 1000, ?, 60, 1, 'eligible', 'Demo referral completed 60-day retention')
-    `).run(crypto.randomUUID(), rohanId, joinedLeadId, paytm, paytmJob, daysAgo(65));
+    `).run(crypto.randomUUID(), rohanId, joinedLeadId, paytm, paytmJob, daysAgo(60));
         await db.prepare(`
       INSERT INTO audit_logs (id, actor_id, actor_name, actor_role, action, entity_type, entity_id, details)
       VALUES (?, ?, 'Demo Seeder', 'system', 'DEMO_DATA_SEEDED', 'portal', 'demo', ?)

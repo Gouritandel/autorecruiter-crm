@@ -150,7 +150,7 @@ export const db = {
 const defaultSettings = {
   batch_size: '5',
   daily_lead_limit: '10',
-  retention_days: '60',
+  retention_days: '30',
   incentives_enabled: '1',
   regular_incentive: '700',
   shared_pool_incentive: '500',
@@ -161,6 +161,9 @@ const defaultSettings = {
   pending_pool_days: '2',
   login_bonus_amount: '500',
   login_bonus_days: '8',
+  withdrawal_lock_days: '30',
+  tds_percent: '2',
+  platform_fee_percent: '0.02',
 };
 
 const schemaPath = fileURLToPath(new URL('./schema.sql', import.meta.url));
@@ -174,13 +177,53 @@ export async function initializeDatabase() {
       await connection.query(statement);
     }
     const [priorityColumns] = await connection.execute(
-      "SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'job_openings' AND COLUMN_NAME = 'is_priority'"
-    , [database]);
+      "SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'job_openings' AND COLUMN_NAME = 'is_priority'",
+      [database]
+    );
     if (priorityColumns.length === 0) {
       await connection.query('ALTER TABLE job_openings ADD COLUMN is_priority tinyint(1) NOT NULL DEFAULT 0');
     }
     for (const [key, value] of Object.entries(defaultSettings)) {
       await connection.execute('INSERT IGNORE INTO portal_settings (`key`, value) VALUES (?, ?)', [key, value]);
+    }
+    const columnAdds = [
+      ['profiles', 'payout_method', "ADD COLUMN payout_method varchar(16) NOT NULL DEFAULT ''"],
+      ['profiles', 'pan_name', "ADD COLUMN pan_name longtext NOT NULL DEFAULT ('')"],
+      ['profiles', 'pan_number', "ADD COLUMN pan_number varchar(10) NOT NULL DEFAULT ''"],
+      ['profiles', 'bank_name', "ADD COLUMN bank_name longtext NOT NULL DEFAULT ('')"],
+      ['profiles', 'bank_account_name', "ADD COLUMN bank_account_name longtext NOT NULL DEFAULT ('')"],
+      ['profiles', 'bank_account_number', "ADD COLUMN bank_account_number longtext NOT NULL DEFAULT ('')"],
+      ['profiles', 'bank_ifsc', "ADD COLUMN bank_ifsc varchar(32) NOT NULL DEFAULT ''"],
+      ['profiles', 'bank_branch', "ADD COLUMN bank_branch longtext NOT NULL DEFAULT ('')"],
+      ['profiles', 'upi_id', "ADD COLUMN upi_id varchar(191) NOT NULL DEFAULT ''"],
+      ['profiles', 'razorpay_fund_account_id', 'ADD COLUMN razorpay_fund_account_id varchar(191) DEFAULT NULL'],
+      ['profiles', 'payout_verified', 'ADD COLUMN payout_verified tinyint(1) NOT NULL DEFAULT 0'],
+      ['payout_requests', 'gross_amount_paise', 'ADD COLUMN gross_amount_paise bigint NOT NULL DEFAULT 0'],
+      ['payout_requests', 'tds_amount_paise', 'ADD COLUMN tds_amount_paise bigint NOT NULL DEFAULT 0'],
+      ['payout_requests', 'platform_fee_paise', 'ADD COLUMN platform_fee_paise bigint NOT NULL DEFAULT 0'],
+      ['payout_requests', 'platform_fee_percent', 'ADD COLUMN platform_fee_percent decimal(7,4) NOT NULL DEFAULT 0.0200'],
+      ['payout_requests', 'net_amount_paise', 'ADD COLUMN net_amount_paise bigint NOT NULL DEFAULT 0'],
+      ['payout_requests', 'payout_id', 'ADD COLUMN payout_id varchar(191) DEFAULT NULL'],
+      ['payout_requests', 'transaction_reference', 'ADD COLUMN transaction_reference varchar(191) DEFAULT NULL'],
+      ['payout_requests', 'utr', 'ADD COLUMN utr varchar(191) DEFAULT NULL'],
+      ['payout_requests', 'idempotency_key', 'ADD COLUMN idempotency_key varchar(191) DEFAULT NULL'],
+      ['payout_requests', 'failure_reason', "ADD COLUMN failure_reason longtext NOT NULL DEFAULT ('')"],
+      ['payout_requests', 'requester_name', "ADD COLUMN requester_name longtext NOT NULL DEFAULT ('')"],
+      ['payout_requests', 'requester_pan_name', "ADD COLUMN requester_pan_name longtext NOT NULL DEFAULT ('')"],
+      ['payout_requests', 'requester_pan_number', "ADD COLUMN requester_pan_number varchar(10) NOT NULL DEFAULT ''"],
+      ['payout_requests', 'requester_bank_name', "ADD COLUMN requester_bank_name longtext NOT NULL DEFAULT ('')"],
+      ['payout_requests', 'requester_bank_account_name', "ADD COLUMN requester_bank_account_name longtext NOT NULL DEFAULT ('')"],
+      ['payout_requests', 'requester_bank_account_number', "ADD COLUMN requester_bank_account_number longtext NOT NULL DEFAULT ('')"],
+      ['payout_requests', 'requester_bank_ifsc', "ADD COLUMN requester_bank_ifsc varchar(32) NOT NULL DEFAULT ''"],
+      ['payout_requests', 'requester_bank_branch', "ADD COLUMN requester_bank_branch longtext NOT NULL DEFAULT ('')"],
+      ['payout_requests', 'requester_upi_id', "ADD COLUMN requester_upi_id varchar(191) NOT NULL DEFAULT ''"],
+    ];
+    for (const [table, column, alterSql] of columnAdds) {
+      const [exists] = await connection.execute(
+        'SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?',
+        [database, table, column]
+      );
+      if (exists.length === 0) await connection.query(`ALTER TABLE ${table} ${alterSql}`);
     }
     const [jobs] = await connection.execute("SELECT id FROM job_openings WHERE job_code IS NULL OR job_code = ''");
     for (const job of jobs) {
@@ -197,15 +240,15 @@ export async function initializeDatabase() {
       'SELECT COUNT(*) AS count FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = ?',
       [database, 'BASE TABLE']
     );
-    if (Number(tables[0].count) !== 27) {
-      throw new Error(`MySQL schema validation failed: expected 27 tables, found ${tables[0].count}.`);
+    if (Number(tables[0].count) !== 30) {
+      throw new Error(`MySQL schema validation failed: expected 30 tables, found ${tables[0].count}.`);
     }
     const [foreignKeys] = await connection.execute(
       'SELECT COUNT(*) AS count FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ?',
       [database]
     );
-    if (Number(foreignKeys[0].count) !== 61) {
-      throw new Error(`MySQL schema validation failed: expected 61 foreign keys, found ${foreignKeys[0].count}.`);
+    if (Number(foreignKeys[0].count) !== 64) {
+      throw new Error(`MySQL schema validation failed: expected 64 foreign keys, found ${foreignKeys[0].count}.`);
     }
   } finally {
     connection.release();
